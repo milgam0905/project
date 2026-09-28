@@ -24,7 +24,7 @@ namespace
     std::uint32_t NewSeed()
     {
         return std::random_device{}() ^ GetTickCount();
-    }
+        }
 
     Color C(float r, float g, float b, float a = 1)
     {

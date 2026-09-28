@@ -15,8 +15,8 @@ class LevelOneMap
         Tree,
         Rock
     };
-    static constexpr int Width = 40;
-    static constexpr int Height = 36;
+    static constexpr int Width = 80;
+    static constexpr int Height = 72;
 
     explicit LevelOneMap(std::uint32_t seed);
     Tile At(int x, int y) const;
