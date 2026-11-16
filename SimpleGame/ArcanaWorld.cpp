@@ -574,8 +574,9 @@ namespace Arcana
             if (p.role == Role::Guard && !other->state.surrendered)
             {
                 auto* victim = world.Find(other->state.target);
-                if (victim && victim->species == Species::Human && victim->role != Role::Bandit &&
-                    (other->state.action == Action::Attack || other->state.action == Action::Hunt))
+                if (other->beast ||
+                    (victim && victim->species == Species::Human && victim->role != Role::Bandit &&
+                     (other->state.action == Action::Attack || other->state.action == Action::Hunt)))
                 {
                     offer(Action::Attack, other, 180);
                     emergency = true;
@@ -587,7 +588,7 @@ namespace Arcana
             {
                 offer(Action::Hunt, other, s.hunger + 10 - distance);
             }
-            if (p.beast && other->role == Role::Player && distance < 4)
+            if (p.beast && other->species == Species::Human && distance < 4)
             {
                 offer(Action::Attack, other, 110);
             }
