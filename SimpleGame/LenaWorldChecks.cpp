@@ -480,15 +480,15 @@ bool Lena::World::ArcanaSelfTest()
     const auto unchangedPosition = restored.Player().Position();
     check(!restored.Load(file) && Distance(restored.Player().Position(), unchangedPosition) < .001f,
           "v3_rejects_blocked_position_atomically");
-    std::string snapshot;
+    std::string saveContents;
     {
         std::ifstream input(file, std::ios::binary);
-        snapshot.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        saveContents.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
     }
-    snapshot.replace(0, std::string("ARCANA_SAVE_3").size(), "ARCANA_SAVE_2");
+    saveContents.replace(0, std::string("ARCANA_SAVE_3").size(), "ARCANA_SAVE_2");
     {
         std::ofstream output(file, std::ios::binary | std::ios::trunc);
-        output << snapshot;
+        output << saveContents;
     }
     check(restored.Load(file) && restored.Walkable(restored.Player().Position()) &&
               restored.Find(housingResident->GetId())->indoors &&
@@ -496,13 +496,13 @@ bool Lena::World::ArcanaSelfTest()
                   .001f &&
               restored.Find(resident->GetId())->state.dead && restored.arcana->State().step == 7,
           "v2_layout_migration_preserves_indoor_death_and_quest_state");
-    const auto housingTag = snapshot.find("ARCANA_HOUSING_1");
+    const auto housingTag = saveContents.find("ARCANA_HOUSING_1");
     if (housingTag != std::string::npos)
     {
-        snapshot.erase(housingTag);
+        saveContents.erase(housingTag);
         {
             std::ofstream output(file, std::ios::binary | std::ios::trunc);
-            output << snapshot;
+            output << saveContents;
         }
         check(restored.Load(file) && !restored.Find(housingResident->GetId())->indoors &&
                   restored.Find(resident->GetId())->state.dead,
