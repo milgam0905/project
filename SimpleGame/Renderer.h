@@ -18,14 +18,19 @@ struct RenderColor
 class Renderer
 {
   public:
-    Renderer(int windowSizeX, int windowSizeY);
+    Renderer(int windowSizeX, int windowSizeY, bool proceduralAssets = true);
     ~Renderer();
     bool IsInitialized() const;
     bool HasPostProcessing() const;
     void Resize(int width, int height);
     void BeginScene(RenderPoint projectedCamera, float time);
-    void DrawTerrain();
-    void DrawHuntingTerrain(const LevelOneMap& map);
+    void DrawTerrain(RenderPoint origin = {0, 0}, float elevation = 0);
+    void PrepareVillageAtlas();
+    void PrepareHuntingMap(const LevelOneMap& map);
+    void DrawMinimap(float x, float y, float width, float height);
+    void DrawHuntingTerrain(const LevelOneMap& map,
+                            RenderPoint origin = {0, 0},
+                            float elevation = 0);
     void DrawWaterPolygon(const std::vector<RenderPoint>& worldPoints);
     void DrawCachedModel(RenderPoint foot, int model, int frame, float facing, float opacity = 1.f);
     void DrawShadow(RenderPoint foot, float width, float height);
@@ -39,6 +44,8 @@ class Renderer
     void DrawSolidRect(float x, float y, float z, float size, float r, float g, float b, float a);
 
   private:
+    void DrawVillageSprite(RenderPoint foot, int slot, float opacity, float sway = 0);
+    void DrawHouseSmoke(RenderPoint foot, float opacity);
     struct Impl;
     std::unique_ptr<Impl> m;
 };
