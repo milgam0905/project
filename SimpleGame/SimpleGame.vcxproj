@@ -314,6 +314,12 @@
     <Copy SourceFiles="$(ProjectDir)..\third_party\glew\LICENSE.txt"
           DestinationFolder="$(OutDir)licenses\glew" SkipUnchangedFiles="true" />
   </Target>
+  <Target Name="CopyMonitorContent" AfterTargets="Build">
+    <MakeDir Directories="$(OutDir)monitor\dist" />
+    <Copy SourceFiles="$(ProjectDir)..\monitor\server.py" DestinationFolder="$(OutDir)monitor" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(ProjectDir)..\monitor\dist\index.html;$(ProjectDir)..\monitor\dist\app.js;$(ProjectDir)..\monitor\dist\style.css"
+          DestinationFolder="$(OutDir)monitor\dist" SkipUnchangedFiles="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

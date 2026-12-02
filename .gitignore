@@ -5,10 +5,13 @@
 /SimpleGame/x64/
 /x64/*/assets/
 /x64/*/licenses/
+/x64/*/monitor/
 /Debug/assets/
 /Debug/licenses/
+/Debug/monitor/
 /Release/assets/
 /Release/licenses/
+/Release/monitor/
 *.exe
 *.obj
 *.pch

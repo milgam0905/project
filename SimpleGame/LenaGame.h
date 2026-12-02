@@ -14,6 +14,7 @@ class LenaGame : public GameMode
     void KeyDown(unsigned char key) override;
     void KeyUp(unsigned char key) override;
     void ClearKeys() override;
+    void RightClick(float x, float y) override;
     bool WantsQuit() const override;
     WorldMonitor::Snapshot CaptureMonitor() const override;
     bool MonitorReady() const override;

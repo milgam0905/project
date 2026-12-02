@@ -55,6 +55,8 @@ namespace Arcana
         void Interact();
         void Cast();
         void Attack();
+        void SelectTarget(Actor::Id id);
+        Actor::Id SelectedTarget() const;
         RenderPoint moveDirection{.7071068f, .7071068f};
         float attackSeconds = 0;
         void Rest(float dt);
@@ -97,6 +99,11 @@ namespace Arcana
         void UpdateProjectiles(float dt);
         void ClearProjectiles();
         bool Enemy(const Lena::Person& person) const;
+        bool Attackable(const Lena::Person& person) const;
+        bool AttackingPlayer(const Lena::Person& person) const;
+        Lena::Person* AttackTarget(float range) const;
+        Actor::Id selectedTarget = 0;
+        unsigned selectedGeneration = 0;
         bool Near(RenderPoint point, float distance = 2.5f) const;
         Lena::Person* Named(const std::string& id) const;
         std::vector<RenderPoint> monsterSpawns;

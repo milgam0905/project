@@ -25,6 +25,7 @@ but WITHOUT ANY WARRANTY.
 #include "RenderStats.h"
 #include "RenderQueue.h"
 #include "Profiler.h"
+#include "WorldGeometry.h"
 #include <cstring>
 #include <iostream>
 #include <memory>
@@ -38,6 +39,7 @@ namespace
     bool arcanaMode = true;
     bool profiling = true;
     bool monitoring = true;
+    bool monitorDashboard = true;
     std::string monitorWorld;
     constexpr double UpdateInterval = .016;
     double simulationDebt = 0;
@@ -183,11 +185,30 @@ namespace
         }
     }
 
-    void MouseInput(GLFWwindow*, int button, int action, int)
+    void MouseInput(GLFWwindow* window, int button, int action, int)
     {
         if (game && !tutorialMode && button == GLFW_MOUSE_BUTTON_LEFT)
         {
             SetAttack(mouseDown, action == GLFW_PRESS);
+        }
+        if (game && button == GLFW_MOUSE_BUTTON_RIGHT && action == GLFW_PRESS)
+        {
+            Profiler::Scope profile("input.right_click");
+            double x = 0, y = 0;
+            int windowWidth = 0, windowHeight = 0, framebufferWidth = 0, framebufferHeight = 0;
+            glfwGetCursorPos(window, &x, &y);
+            glfwGetWindowSize(window, &windowWidth, &windowHeight);
+            glfwGetFramebufferSize(window, &framebufferWidth, &framebufferHeight);
+            RenderPoint logical;
+            if (WorldGeometry::LogicalCursor({static_cast<float>(x), static_cast<float>(y)},
+                                             windowWidth,
+                                             windowHeight,
+                                             framebufferWidth,
+                                             framebufferHeight,
+                                             logical))
+            {
+                game->RightClick(logical.x, logical.y);
+            }
         }
     }
 
@@ -280,6 +301,7 @@ int main(int argc, char** argv)
             std::strcmp(argv[i], "--level-one") == 0 || std::strcmp(argv[i], "--lena") == 0 ||
             std::strcmp(argv[i], "--arcana") == 0 || std::strcmp(argv[i], "--no-profile") == 0 ||
             std::strcmp(argv[i], "--no-monitor") == 0 ||
+            std::strcmp(argv[i], "--no-monitor-ui") == 0 ||
             std::strncmp(argv[i], "--world-id=", 11) == 0)
         {
             if (std::strcmp(argv[i], "--tutorial") == 0 || std::strcmp(argv[i], "--village") == 0)
@@ -309,6 +331,10 @@ int main(int argc, char** argv)
             else if (std::strcmp(argv[i], "--no-monitor") == 0)
             {
                 monitoring = false;
+            }
+            else if (std::strcmp(argv[i], "--no-monitor-ui") == 0)
+            {
+                monitorDashboard = false;
             }
             else if (std::strncmp(argv[i], "--world-id=", 11) == 0)
             {
@@ -401,9 +427,9 @@ int main(int argc, char** argv)
                                                         : lenaMode     ? "WORLD_AERIA_LENA"
                                                         : tutorialMode ? "village"
                                                                        : "level-one")
-                                                     : monitorWorld);
-            std::cout
-                << "[Monitor] Local receiver: http://127.0.0.1:8765 (start monitor/server.py separately)\n";
+                                                     : monitorWorld,
+                                monitorDashboard);
+            std::cout << "[Monitor] Local receiver: http://127.0.0.1:8765\n";
         }
         catch (const std::exception& error)
         {

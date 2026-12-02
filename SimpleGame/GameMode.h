@@ -11,6 +11,11 @@ class GameMode
     virtual void KeyDown(unsigned char key) = 0;
     virtual void KeyUp(unsigned char key) = 0;
     virtual void ClearKeys() = 0;
+
+    virtual void RightClick(float, float)
+    {
+    }
+
     virtual bool WantsQuit() const = 0;
     virtual WorldMonitor::Snapshot CaptureMonitor() const = 0;
 

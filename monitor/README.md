@@ -4,15 +4,25 @@
 
 ## 시작
 
-1. Python 3.10 이상이 설치된 PC에서 프로젝트 루트를 기준으로 실행합니다.
+1. Python 3.10 이상을 설치하고 C++ 프로젝트를 다시 빌드합니다. `py` 또는 `python`이 PATH에 있어야 합니다.
+2. 게임을 실행하면 수신기를 콘솔 창 없이 시작하고, 준비 후 기본 브라우저에 모니터를 엽니다.
+   이미 실행 중인 수신기는 재사용합니다. 자동 실행은 전송 워커에서 한 번만 요청하며 게임 진행을 막지 않습니다.
+3. 빌드 시 실행 파일 옆에 `monitor/server.py`와 `monitor/dist/`를 복사합니다.
+   배포할 때 `assets/`, `licenses/`와 함께 이 `monitor/` 폴더도 포함합니다.
+4. 여러 게임이 같은 수신기를 사용하므로 게임 종료 후에도 수신기는 유지됩니다.
+   자동 실행 오류는 `%LOCALAPPDATA%/SimpleGame/monitor-server.log`를 확인합니다.
+
+수동으로 실행하고 싶을 때는 프로젝트 루트에서 다음을 실행합니다.
 
    ```powershell
    python monitor/server.py
    ```
 
-2. 브라우저에서 **http://127.0.0.1:8765** 를 엽니다. HTML 파일을 직접 더블클릭하지 않습니다.
-3. 변경된 C++ 프로젝트를 빌드한 뒤 게임을 실행합니다. 약 1초마다 자동으로 전송합니다. 도움말·대화·스탯 화면으로 게임이 멈춰도 스냅샷은 전송됩니다.
-4. 수신기는 Ctrl+C로 종료합니다. 게임과 수신기는 어느 순서로 실행해도 됩니다. 포트가 사용 중이면 기존 수신기를 사용하거나 해당 프로세스를 확인하세요.
+브라우저 자동 열기도 원하면 `python monitor/server.py --open-browser`를 사용합니다.
+주소는 **http://127.0.0.1:8765**입니다. HTML 파일을 직접 더블클릭하지 않습니다.
+게임은 약 1초마다 전송하며, 도움말·대화·스탯 화면으로 멈춰도 전송됩니다.
+수동 수신기는 Ctrl+C로, 백그라운드 수신기는 작업 관리자에서 해당 `server.py` Python 프로세스를 종료합니다.
+다른 프로그램이 포트를 점유했거나 Python이 없더라도 게임은 계속 진행됩니다.
 
 게임 실행 옵션:
 
@@ -22,6 +32,7 @@ SimpleGame.exe --lena
 SimpleGame.exe --village
 SimpleGame.exe --level-one --world-id=ash-region
 SimpleGame.exe --no-monitor
+SimpleGame.exe --no-monitor-ui
 ```
 
 기본 실행은 ARCANA이며 world_id는 `WORLD_ARCANA_BELHEIM`, 마을 ID는 `belheim`입니다. 레나는 `--lena`와 `WORLD_AERIA_LENA`, 기존 마을 모드는 `village`, 레벨 1은 `level-one`입니다. `--world-id`는 1~64자의 영문자·숫자·밑줄·점·하이픈을 허용합니다. `--no-profile`은 성능 로그만 끄고 모니터는 유지합니다. `--no-monitor`는 캡처와 전송 모두 끕니다.
@@ -29,6 +40,9 @@ SimpleGame.exe --no-monitor
 ARCANA 개체 JSON에는 `mana_current`, `mana_max`, `is_beast`, `mana_absorbed`가 포함됩니다. 월드 지표의 `arcana.quest_step`, `arcana.territory_disturbance`, `arcana.knight_dispatched`로 진행과 사건을 확인할 수 있습니다. 원격 도시는 현재 시작 맵의 실제 배치 개체 수에 포함하지 않습니다.
 
 확장 월드는 다섯 마을(`belheim`, `arsen`, `kardin`, `elysia_outpost`, `north_refuge`)과 마을별 초기 NPC 20명, 마을 사이 몹 정원 100을 보고합니다. 마을 카드에 평온·불안·애도·적대와 현장 인원·알려진 소문 수가 표시됩니다. 분위기는 현장 NPC의 감정을 집계하며, 소속 인원과 현장 인원은 구별합니다. `courier`, `travel_destination`, `known_rumors`, `generation`, `respawn_remaining_seconds`로 행상·소문·재생성을 확인할 수 있습니다. 상세 수식과 세계 배치는 `docs/ARCANA_INTEGRATION.md`를 참고합니다.
+
+`--no-monitor-ui`는 수신기·브라우저 자동 실행만 끄고 JSON 전송은 유지합니다(수동 수신기 사용).
+`--no-monitor`는 자동 실행과 수집·전송 모두 끕니다. 자체 검사 옵션은 모니터를 열지 않습니다.
 
 ## 표시 내용과 의미
 
@@ -82,7 +96,13 @@ curl.exe -i -X POST http://127.0.0.1:8765/api/snapshots -H "Content-Type: applic
 | alive / active / visible / hostile | boolean. 생존과 적대 여부는 송신 게임이 판정 |
 | metrics / personality | 선택적인 지표 사전, 값은 숫자 또는 null |
 
-ID와 지표 키는 1~64자 ASCII 영숫자·밑줄·점·하이픈, 표시 문자열은 256자 이하입니다. 지표 사전은 최대 64개. 숫자는 유한하며 절댓값 1e15 이하, sequence/epoch는 0..2^53-1 정수입니다. bool은 숫자로 받지 않습니다. 추가 필드는 v1 핵심 필드를 바꾸지 않는 범위에서 보관하지만 UI는 핵심 필드만 해석합니다. 누락 가능한 필드 외에는 필수입니다.
+ID와 지표 키는 1~64자 ASCII 영숫자·밑줄·점·하이픈입니다. 개체의 `id`와 `target_id`에는
+ARCANA의 `arcana:belheim:resident:17` 같은 네임스페이스를 위해 콜론도 허용합니다.
+월드/게임/인스턴스/마을 ID와 지표 키에는 콜론을 허용하지 않습니다.
+표시 문자열은 256자 이하, 지표 사전은 최대 64개입니다. 숫자는 유한하며 절댓값 1e15 이하,
+sequence/epoch는 0..2^53-1 정수입니다. bool은 숫자로 받지 않습니다.
+추가 필드는 v1 핵심 필드를 바꾸지 않는 범위에서 보관하지만 UI는 핵심 필드만 해석합니다.
+누락 가능한 필드 외에는 필수입니다.
 
 **스냅샷은 전체 교체입니다.** 같은 월드의 이전 스냅샷에서만 존재하던 개체는 제거됩니다. 차분 메시지나 여러 청크의 부분 목록을 같은 스트림에 보내면 안 됩니다. 여러 게임의 NPC ID가 같아도 스트림이 다르면 충돌하지 않습니다. 각 게임은 프로세스 재시작 시 새 instance_id를 발급해야 합니다.
 

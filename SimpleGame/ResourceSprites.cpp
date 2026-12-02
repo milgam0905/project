@@ -51,7 +51,10 @@ namespace
         }
     };
 
-    GLuint Texture(IWICImagingFactory* factory, const std::filesystem::path& file, bool repeat)
+    GLuint Texture(IWICImagingFactory* factory,
+                   const std::filesystem::path& file,
+                   bool repeat,
+                   std::vector<unsigned char>* hitMask = nullptr)
     {
         Profiler::Scope scope("resource.png_load_upload");
         ComPtr<IWICBitmapDecoder> decoder;
@@ -77,6 +80,18 @@ namespace
         std::vector<unsigned char> rgba(static_cast<size_t>(width) * height * 4);
         Check(
             converter->CopyPixels(nullptr, width * 4, static_cast<UINT>(rgba.size()), rgba.data()));
+        if (hitMask)
+        {
+            const size_t count = static_cast<size_t>(width) * height;
+            hitMask->assign((count + 7) / 8, 0);
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (rgba[i * 4 + 3] >= 32)
+                {
+                    (*hitMask)[i / 8] |= static_cast<unsigned char>(1u << (i % 8));
+                }
+            }
+        }
         GLuint texture = 0;
         glGenTextures(1, &texture);
         glBindTexture(GL_TEXTURE_2D, texture);
@@ -143,8 +158,11 @@ void ResourceSprites::Load()
         CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)));
     for (int i = 0; i < pageCount; ++i)
     {
-        pages.push_back(
-            Texture(factory.Get(), root / (L"page_" + std::to_wstring(i) + L".png"), false));
+        hitMasks.emplace_back();
+        pages.push_back(Texture(factory.Get(),
+                                root / (L"page_" + std::to_wstring(i) + L".png"),
+                                false,
+                                &hitMasks.back()));
     }
     const wchar_t* names[] = {L"grass.png", L"dirt.png", L"stone.png"};
     for (int i = 0; i < 3; ++i)
@@ -154,6 +172,8 @@ void ResourceSprites::Load()
     Profiler::Gauge("resource.atlas_gpu_bytes",
                     static_cast<double>(pages.size()) * 2048 * 2048 * 4);
     Profiler::Gauge("resource.sprite_count", static_cast<double>(sprites.size()));
+    Profiler::Gauge("resource.hit_mask_cpu_bytes",
+                    static_cast<double>(pages.size()) * 2048 * 2048 / 8);
     std::cout << "[resource] ARCANA lowpoly sprite cache loaded: " << sprites.size()
               << " sprites\n";
     RenderQueue::ResetState();
@@ -168,7 +188,8 @@ void ResourceSprites::Draw(const std::string& name,
                            RenderPoint foot,
                            float pixelsPerMeter,
                            float opacity,
-                           bool burned) const
+                           bool burned,
+                           bool outlined) const
 {
     const auto found = sprites.find(name);
     if (found == sprites.end())
@@ -181,18 +202,64 @@ void ResourceSprites::Draw(const std::string& name,
     const float x = foot.x - s.anchorX * scale, y = foot.y - s.anchorY * scale;
     RenderQueue::EnableTexture(true);
     RenderQueue::Texture(pages[s.page]);
-    RenderQueue::Color(burned ? .22f : 1.f, burned ? .18f : 1.f, burned ? .16f : 1.f, opacity);
     RenderQueue::Begin(GL_QUADS);
-    RenderQueue::TexCoord(s.x / 2048.f, s.y / 2048.f);
-    RenderQueue::Vertex(x, y);
-    RenderQueue::TexCoord((s.x + s.width) / 2048.f, s.y / 2048.f);
-    RenderQueue::Vertex(x + s.width * scale, y);
-    RenderQueue::TexCoord((s.x + s.width) / 2048.f, (s.y + s.height) / 2048.f);
-    RenderQueue::Vertex(x + s.width * scale, y + s.height * scale);
-    RenderQueue::TexCoord(s.x / 2048.f, (s.y + s.height) / 2048.f);
-    RenderQueue::Vertex(x, y + s.height * scale);
+    auto quad = [&](float dx, float dy)
+    {
+        RenderQueue::TexCoord(s.x / 2048.f, s.y / 2048.f);
+        RenderQueue::Vertex(x + dx, y + dy);
+        RenderQueue::TexCoord((s.x + s.width) / 2048.f, s.y / 2048.f);
+        RenderQueue::Vertex(x + s.width * scale + dx, y + dy);
+        RenderQueue::TexCoord((s.x + s.width) / 2048.f, (s.y + s.height) / 2048.f);
+        RenderQueue::Vertex(x + s.width * scale + dx, y + s.height * scale + dy);
+        RenderQueue::TexCoord(s.x / 2048.f, (s.y + s.height) / 2048.f);
+        RenderQueue::Vertex(x + dx, y + s.height * scale + dy);
+    };
+    if (outlined)
+    {
+        // The selected sprite alone receives a dark two-pixel silhouette border.
+        // Same atlas, blend state and ordered batch as the normal sprite.
+        RenderQueue::Color(.025f, .015f, .02f, opacity);
+        for (RenderPoint offset : {RenderPoint{-2, 0},
+                                   {2, 0},
+                                   {0, -2},
+                                   {0, 2},
+                                   {-1.5f, -1.5f},
+                                   {1.5f, -1.5f},
+                                   {-1.5f, 1.5f},
+                                   {1.5f, 1.5f}})
+        {
+            quad(offset.x, offset.y);
+        }
+        Profiler::Count("resource.selection_outline_quads", 8);
+    }
+    RenderQueue::Color(burned ? .22f : 1.f, burned ? .18f : 1.f, burned ? .16f : 1.f, opacity);
+    quad(0, 0);
     RenderQueue::End();
     Profiler::Count("resource.sprite_submissions");
+}
+
+bool ResourceSprites::HitTest(const std::string& name,
+                              RenderPoint foot,
+                              RenderPoint cursor,
+                              float pixelsPerMeter) const
+{
+    const auto found = sprites.find(name);
+    if (found == sprites.end() || !std::isfinite(cursor.x) || !std::isfinite(cursor.y) ||
+        !std::isfinite(pixelsPerMeter) || pixelsPerMeter <= 0)
+    {
+        return false;
+    }
+    const auto& s = found->second;
+    const float scale = pixelsPerMeter / s.scale;
+    const float x = (cursor.x - foot.x) / scale + s.anchorX;
+    const float y = (cursor.y - foot.y) / scale + s.anchorY;
+    if (x < 0 || y < 0 || x >= s.width || y >= s.height)
+    {
+        return false;
+    }
+    const size_t pixel =
+        static_cast<size_t>(s.y + static_cast<int>(y)) * 2048 + s.x + static_cast<int>(x);
+    return (hitMasks[s.page][pixel / 8] & (1u << (pixel % 8))) != 0;
 }
 
 void ResourceSprites::Animate(

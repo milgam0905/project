@@ -10,7 +10,9 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <filesystem>
 #include <iomanip>
+#include <iostream>
 #include <locale>
 #include <memory>
 #include <mutex>
@@ -20,6 +22,85 @@
 namespace
 {
     using Clock = std::chrono::steady_clock;
+
+    // Runs once on the telemetry worker, never on the render/update thread.
+    bool LaunchDashboard()
+    {
+        std::wstring executable(32768, L'\0');
+        const DWORD length =
+            GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+        if (!length || length >= executable.size())
+        {
+            return false;
+        }
+        executable.resize(length);
+        const auto directory = std::filesystem::path(executable).parent_path() / L"monitor";
+        const auto script = directory / L"server.py";
+        if (!std::filesystem::is_regular_file(script))
+        {
+            std::cerr
+                << "[Monitor] Auto-open unavailable: monitor/server.py missing beside the executable. Rebuild the project.\n";
+            return false;
+        }
+
+        for (const wchar_t* name : {L"py.exe", L"python.exe"})
+        {
+            std::wstring program(32768, L'\0');
+            const DWORD found = SearchPathW(nullptr,
+                                            name,
+                                            nullptr,
+                                            static_cast<DWORD>(program.size()),
+                                            program.data(),
+                                            nullptr);
+            if (!found || found >= program.size())
+            {
+                continue;
+            }
+            program.resize(found);
+            std::wstring command = L"\"" + program + L"\"";
+            if (std::wstring(name) == L"py.exe")
+            {
+                command += L" -3";
+            }
+            command += L" -I -u \"" + script.wstring() + L"\" --open-browser --background";
+
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            startup.dwFlags = STARTF_USESHOWWINDOW;
+            startup.wShowWindow = SW_HIDE;
+            PROCESS_INFORMATION process{};
+            if (!CreateProcessW(program.c_str(),
+                                command.data(),
+                                nullptr,
+                                nullptr,
+                                FALSE,
+                                CREATE_NO_WINDOW,
+                                nullptr,
+                                directory.c_str(),
+                                &startup,
+                                &process))
+            {
+                continue;
+            }
+            CloseHandle(process.hThread);
+            // A missing Python runtime can make py.exe exit immediately; try python.exe then.
+            const DWORD wait = WaitForSingleObject(process.hProcess, 500);
+            DWORD exitCode = 1;
+            const bool launched =
+                wait == WAIT_TIMEOUT ||
+                (wait == WAIT_OBJECT_0 && GetExitCodeProcess(process.hProcess, &exitCode) &&
+                 exitCode == 0);
+            CloseHandle(process.hProcess);
+            if (launched)
+            {
+                std::cout << "[Monitor] Auto-open requested: http://127.0.0.1:8765\n";
+                return true;
+            }
+        }
+        std::cerr
+            << "[Monitor] Auto-open failed. Install Python 3.10+ and check %LOCALAPPDATA%/SimpleGame/monitor-server.log.\n";
+        return false;
+    }
 
     std::string Utf8(const std::wstring& value)
     {
@@ -115,8 +196,14 @@ namespace
         HttpHandle& operator=(const HttpHandle&) = delete;
     };
 
-    bool Send(const std::string& body)
+    bool Send(const std::string& body, DWORD& status, DWORD& error)
     {
+        status = error = 0;
+        auto failed = [&]
+        {
+            error = GetLastError();
+            return false;
+        };
         // Fixed loopback destination, no proxies, no redirects, no game-thread networking.
         HttpHandle session(WinHttpOpen(L"SimpleGameMonitor/1",
                                        WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -125,13 +212,13 @@ namespace
                                        0));
         if (!session.value)
         {
-            return false;
+            return failed();
         }
         WinHttpSetTimeouts(session.value, 250, 250, 250, 250);
         HttpHandle connection(WinHttpConnect(session.value, L"127.0.0.1", 8765, 0));
         if (!connection.value)
         {
-            return false;
+            return failed();
         }
         HttpHandle request(WinHttpOpenRequest(connection.value,
                                               L"POST",
@@ -142,13 +229,13 @@ namespace
                                               0));
         if (!request.value)
         {
-            return false;
+            return failed();
         }
         DWORD redirects = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         if (!WinHttpSetOption(
                 request.value, WINHTTP_OPTION_REDIRECT_POLICY, &redirects, sizeof(redirects)))
         {
-            return false;
+            return failed();
         }
         const wchar_t headers[] = L"Content-Type: application/json; charset=utf-8\r\n";
         if (!WinHttpSendRequest(request.value,
@@ -160,16 +247,19 @@ namespace
                                 0) ||
             !WinHttpReceiveResponse(request.value, nullptr))
         {
-            return false;
+            return failed();
         }
-        DWORD status = 0, size = sizeof(status);
-        return WinHttpQueryHeaders(request.value,
-                                   WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                   WINHTTP_HEADER_NAME_BY_INDEX,
-                                   &status,
-                                   &size,
-                                   WINHTTP_NO_HEADER_INDEX) &&
-               status == 202;
+        DWORD size = sizeof(status);
+        if (!WinHttpQueryHeaders(request.value,
+                                 WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                 WINHTTP_HEADER_NAME_BY_INDEX,
+                                 &status,
+                                 &size,
+                                 WINHTTP_NO_HEADER_INDEX))
+        {
+            return failed();
+        }
+        return status == 202;
     }
 
     std::string Serialize(const WorldMonitor::Snapshot& snapshot,
@@ -239,10 +329,13 @@ namespace
         std::atomic<std::uint64_t> sent{0}, failed{0};
         std::uint64_t reportedSent = 0, reportedFailed = 0;
         std::atomic<int> lastStatus{0};
+        std::atomic<DWORD> lastHttpStatus{0}, lastWinHttpError{0};
         std::atomic<double> lastSendMs{0}, lastSerializeMs{0};
         std::atomic<std::uint64_t> serializedBytes{0}, oversized{0};
+        std::atomic<int> dashboardLaunchStatus{0};
+        std::atomic<double> dashboardLaunchMs{0};
 
-        explicit Client(const std::string& world) : worldId(world)
+        explicit Client(const std::string& world, bool openDashboard) : worldId(world)
         {
             FILETIME time;
             GetSystemTimeAsFileTime(&time);
@@ -252,8 +345,26 @@ namespace
             instanceId =
                 std::to_string(GetCurrentProcessId()) + "-" + std::to_string(stamp.QuadPart);
             worker = std::thread(
-                [this]
+                [this, openDashboard]
                 {
+                    if (openDashboard)
+                    {
+                        const auto started = Clock::now();
+                        try
+                        {
+                            dashboardLaunchStatus = LaunchDashboard() ? 1 : -1;
+                        }
+                        catch (const std::exception& error)
+                        {
+                            dashboardLaunchStatus = -1;
+                            std::cerr << "[Monitor] Auto-open failed: " << error.what() << '\n';
+                        }
+                        dashboardLaunchMs =
+                            std::chrono::duration<double, std::milli>(Clock::now() - started)
+                                .count();
+                    }
+                    DWORD loggedStatus = MAXDWORD, loggedError = MAXDWORD;
+                    bool connectionReported = false;
                     for (;;)
                     {
                         std::unique_ptr<WorldMonitor::Snapshot> snapshot;
@@ -293,7 +404,10 @@ namespace
                         }
                         serializedBytes.fetch_add(body.size());
                         const auto started = Clock::now();
-                        const bool delivered = Send(body);
+                        DWORD httpStatus = 0, winHttpError = 0;
+                        const bool delivered = Send(body, httpStatus, winHttpError);
+                        lastHttpStatus = httpStatus;
+                        lastWinHttpError = winHttpError;
                         lastSendMs =
                             std::chrono::duration<double, std::milli>(Clock::now() - started)
                                 .count();
@@ -301,11 +415,26 @@ namespace
                         {
                             ++sent;
                             lastStatus = 1;
+                            if (!connectionReported)
+                            {
+                                std::cout << "[Monitor] Game snapshots connected (HTTP 202).\n";
+                                connectionReported = true;
+                            }
                         }
                         else
                         {
                             ++failed;
                             lastStatus = -1;
+                            if (connectionReported || httpStatus != loggedStatus ||
+                                winHttpError != loggedError)
+                            {
+                                std::cerr << "[Monitor] Snapshot delivery failed: HTTP "
+                                          << httpStatus << ", WinHTTP error " << winHttpError
+                                          << ".\n";
+                            }
+                            connectionReported = false;
+                            loggedStatus = httpStatus;
+                            loggedError = winHttpError;
                             std::unique_lock<std::mutex> lock(mutex);
                             changed.wait_for(lock,
                                              std::chrono::seconds(2),
@@ -346,10 +475,10 @@ std::uint64_t WorldMonitor::NextEpoch()
     return ++epoch;
 }
 
-void WorldMonitor::Start(const std::string& worldId)
+void WorldMonitor::Start(const std::string& worldId, bool openDashboard)
 {
     Stop();
-    client.reset(new Client(worldId));
+    client.reset(new Client(worldId, openDashboard));
 }
 
 bool WorldMonitor::IsDue()
@@ -394,7 +523,11 @@ void WorldMonitor::Publish(Snapshot snapshot)
     Profiler::Count("monitor.oversize_snapshots", client->oversized.exchange(0));
     Profiler::Gauge("monitor.last_serialize_wall_ms", client->lastSerializeMs.load());
     Profiler::Gauge("monitor.last_send_status", client->lastStatus.load());
+    Profiler::Gauge("monitor.last_http_status", client->lastHttpStatus.load());
+    Profiler::Gauge("monitor.last_winhttp_error", client->lastWinHttpError.load());
     Profiler::Gauge("monitor.last_send_wall_ms", client->lastSendMs.load());
+    Profiler::Gauge("monitor.dashboard_launch_status", client->dashboardLaunchStatus.load());
+    Profiler::Gauge("monitor.dashboard_launch_wall_ms", client->dashboardLaunchMs.load());
 }
 
 void WorldMonitor::Stop()

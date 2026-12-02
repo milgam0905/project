@@ -20,6 +20,33 @@ namespace WorldGeometry
         return {screen.x / 84.f + screen.y / 42.f, -screen.x / 84.f + screen.y / 42.f};
     }
 
+    // GLFW cursor coordinates use window units; rendering uses a centered framebuffer viewport.
+    inline bool LogicalCursor(RenderPoint cursor,
+                              int windowWidth,
+                              int windowHeight,
+                              int framebufferWidth,
+                              int framebufferHeight,
+                              RenderPoint& result)
+    {
+        if (windowWidth <= 0 || windowHeight <= 0 || framebufferWidth <= 0 ||
+            framebufferHeight <= 0 || !std::isfinite(cursor.x) || !std::isfinite(cursor.y))
+        {
+            return false;
+        }
+        const float scaleX = framebufferWidth / 1280.f, scaleY = framebufferHeight / 800.f;
+        const float scale = scaleX < scaleY ? scaleX : scaleY;
+        const int width = static_cast<int>(1280 * scale), height = static_cast<int>(800 * scale);
+        if (!width || !height)
+        {
+            return false;
+        }
+        const int left = (framebufferWidth - width) / 2;
+        const int top = framebufferHeight - (framebufferHeight - height) / 2 - height;
+        result = {(cursor.x * framebufferWidth / windowWidth - left) * 1280 / width,
+                  (cursor.y * framebufferHeight / windowHeight - top) * 800 / height};
+        return result.x >= 0 && result.x < 1280 && result.y >= 0 && result.y < 800;
+    }
+
     // Sprite directions are screen-relative: down, down-right, right, ... down-left.
     inline int FacingDirection(RenderPoint worldDirection)
     {

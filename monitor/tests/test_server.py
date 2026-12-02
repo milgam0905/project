@@ -2,6 +2,7 @@
 
 import copy
 import importlib.util
+import json
 import unittest
 from pathlib import Path
 
@@ -20,6 +21,33 @@ class SnapshotTests(unittest.TestCase):
     def test_examples(self):
         for path in (ROOT / "examples").glob("*.json"):
             server.decode(path.read_bytes())
+
+    def test_arcana_entity_and_target_namespaces(self):
+        entity = self.data["entities"][0]
+        entity["id"] = "arcana:belheim:resident:17"
+        entity["target_id"] = "arcana:monster:42"
+        parsed = server.decode(json.dumps(self.data).encode("utf-8"))
+        self.assertEqual(self.store.accept(parsed, 100), 202)
+        received = self.store.state()["worlds"][0]["snapshot"]["entities"][0]
+        self.assertEqual(received["id"], entity["id"])
+        self.assertEqual(received["target_id"], entity["target_id"])
+
+    def test_entity_namespaces_do_not_relax_world_or_metric_identifiers(self):
+        self.data["world_id"] = "world:invalid"
+        with self.assertRaises(ValueError):
+            server.validate(self.data)
+        self.data["world_id"] = "WORLD_ARCANA_BELHEIM"
+        self.data["metrics"]["invalid:key"] = 1
+        with self.assertRaises(ValueError):
+            server.validate(self.data)
+
+    def test_entity_identifier_boundaries(self):
+        for identifier in ("", "a" * 65, "npc/a", "npc a", "npc%3A1", "주민", "npc\x00"):
+            for field in ("id", "target_id"):
+                data = copy.deepcopy(self.data)
+                data["entities"][0][field] = identifier
+                with self.subTest(identifier=identifier, field=field), self.assertRaises(ValueError):
+                    server.validate(data)
 
     def test_counts(self):
         self.assertEqual(self.store.accept(self.data, 100), 202)

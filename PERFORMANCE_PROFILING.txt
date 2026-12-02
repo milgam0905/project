@@ -304,7 +304,13 @@ render.world, draw_calls_per_frame, batch.split_topology, upload.dynamic_buffer_
 - monitor.coalesced_snapshots: 아직 전송하지 않은 이전 스냅샷을 최신으로 대체한 횟수.
 - monitor.oversize_snapshots: 1 MiB를 넘어 전송하지 않은 횟수.
 - monitor.last_send_status: 마지막 완료 상태. 0=아직 없음, 1=202 성공, -1=실패.
+- monitor.last_http_status: 마지막 수신 HTTP 상태 코드(202=성공, 400=메시지 규격 오류, 0=응답 없음).
+- monitor.last_winhttp_error: Windows 통신 오류 코드(0=없음). HTTP 거부와 연결 실패를 구분한다.
 - monitor.last_send_wall_ms: 워커 스레드에서 측정한 마지막 HTTP 요청 경과 시간 ms.
+- monitor.dashboard_launch_status: 0=자동 실행 꺼짐/시작 전, 1=Python 실행 요청 성공, -1=실행 요청 실패.
+  1은 수신기/브라우저의 준비 완료를 뜻하지 않는다. 준비와 포트 충돌은 monitor-server.log 및 전송 성공을 확인한다.
+- monitor.dashboard_launch_wall_ms: 워커에서 한 번 수행한 Python 실행 요청 경과 시간 ms.
+  Python의 HTTP 준비 대기/브라우저 열기 시간과 메인 스레드 CPU 시간은 포함하지 않는다.
   CPU 시간이 아니며 네트워크 대기를 포함한다. game.update/렌더 CPU 합계에 더하지 않는다.
 
 워커에서는 Profiler를 호출하지 않고 atomic 값만 기록한다. 메인 스레드가 다음 Publish 때 수집한다.
@@ -336,6 +342,11 @@ Gauge: lena.population (생존 소속 주민), lena.food_rations (창고 배급 
   arcana.orbs_launched / arcana.orb_hits (횟수), arcana.orbs_active (현재 개체 수).
 SceneGraph 소유 Actor이며 공통 render.world에서 RenderQueue로 제출한다.
 충돌은 최대 0.1 월드 단위 분할 검사, 피해는 접촉 1회만 확정한다.
+input.right_click / combat.target_pick: 우클릭 좌표 변환 및 가시 개체의 알파 마스크 선택 CPU ms.
+combat.target_selection_changes: 지정/해제 횟수. combat.target_selected: 유효한 지정 대상 유무(0/1).
+resource.hit_mask_cpu_bytes: 클릭 판정용 아틀라스 1비트 마스크 CPU 보관량(현재 5페이지 약 2.5MiB).
+resource.selection_outline_quads: 선택 스프라이트 외곽선 도형 수. 선택 개체에만 8개 추가하며
+  같은 텍스처/배치와 Actor 깊이 순서를 유지한다. 실제 draw call/FPS 변화는 실행 측정으로 확인한다.
 
 session_start.mode = arcana. 공통 렌더/충돌/거래/저장 경로의 lena.* 키는 유지한다.
 CPU ms (inclusive): arcana.content_load, arcana.seed_actors, arcana.wbg_decide,

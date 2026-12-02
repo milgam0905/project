@@ -174,6 +174,139 @@ bool Lena::World::ArcanaSelfTest()
         }
     }
     check(accessibleHomes && occupiedHomes.size() == 100, "unique_connected_resident_doorways");
+    {
+        RenderPoint logical{};
+        check(WorldGeometry::LogicalCursor({640, 400}, 1280, 800, 2560, 1600, logical) &&
+                  std::abs(logical.x - 640) < .001f && std::abs(logical.y - 400) < .001f,
+              "high_dpi_cursor_matches_logical_viewport");
+        check(WorldGeometry::LogicalCursor({800, 450}, 1600, 900, 1600, 900, logical) &&
+                  std::abs(logical.x - 640) < .001f && std::abs(logical.y - 400) < .001f &&
+                  !WorldGeometry::LogicalCursor({10, 450}, 1600, 900, 1600, 900, logical),
+              "cursor_letterbox_is_not_pickable");
+
+        World combat(true);
+        Person* neutral = nullptr;
+        Person* attacker = nullptr;
+        Person* monster = nullptr;
+        for (auto id : combat.people)
+        {
+            auto* p = combat.Find(id);
+            if (p->role != Role::Player)
+            {
+                p->SetActive(false);
+            }
+            if (p->key == "thomas_01")
+            {
+                neutral = p;
+            }
+            if (p->key == "ella_01")
+            {
+                attacker = p;
+            }
+            if (p->key == "beast_01")
+            {
+                monster = p;
+            }
+        }
+        if (!neutral || !attacker || !monster)
+        {
+            check(false, "targeting_test_actors_exist");
+            return false;
+        }
+        const auto origin = combat.canal;
+        combat.Player().SetPosition(origin);
+        combat.Player().state.manaMax = 100;
+        combat.Player().state.manaCurrent = 100;
+        neutral->SetActive(true);
+        neutral->SetPosition({origin.x + 1, origin.y + 1});
+        neutral->role = Role::Bandit;
+        neutral->state.action = Action::Idle;
+        neutral->state.target = 0;
+        neutral->state.health = 100;
+        attacker->state.health = 100;
+        attacker->SetPosition({origin.x + 2, origin.y + 2});
+        monster->SetPosition({origin.x + 1, origin.y - 1});
+        combat.arcana->moveDirection = {.7071068f, .7071068f};
+        auto shoot = [&]
+        {
+            combat.Player().state.cooldown = 0;
+            combat.arcana->Attack();
+            combat.arcana->Update(1.3f);
+        };
+        const float neutralHealth = neutral->state.health;
+        shoot();
+        check(neutral->state.health == neutralHealth, "unselected_nonhostile_bandit_ignores_orbs");
+        combat.Player().state.cooldown = 0;
+        const float manaBefore = combat.Player().state.manaCurrent;
+        combat.arcana->Cast();
+        check(neutral->state.health == neutralHealth &&
+                  combat.Player().state.manaCurrent == manaBefore,
+              "flame_does_not_auto_attack_neutral_npc");
+
+        combat.arcana->SelectTarget(neutral->GetId());
+        shoot();
+        check(neutral->state.health == neutralHealth - Arcana::BasicAttackDamage,
+              "explicit_selection_allows_neutral_npc_attack");
+        neutral->state.health = neutralHealth;
+        combat.arcana->SelectTarget(0);
+        combat.Player().state.cooldown = 0;
+        combat.arcana->Attack();
+        combat.arcana->SelectTarget(neutral->GetId());
+        combat.arcana->Update(1.3f);
+        check(neutral->state.health == neutralHealth,
+              "selection_does_not_authorize_already_flying_orb");
+        combat.Player().state.cooldown = 0;
+        combat.arcana->Attack();
+        combat.arcana->SelectTarget(0);
+        combat.arcana->Update(1.3f);
+        check(neutral->state.health == neutralHealth - Arcana::BasicAttackDamage,
+              "launched_orb_retains_only_its_original_explicit_target");
+        neutral->state.health = neutralHealth;
+
+        attacker->SetActive(true);
+        attacker->state.action = Action::Attack;
+        attacker->state.target = combat.playerId;
+        monster->SetActive(true);
+        const float attackerHealth = attacker->state.health;
+        shoot();
+        check(attacker->state.health == attackerHealth - Arcana::BasicAttackDamage &&
+                  neutral->state.health == neutralHealth,
+              "player_attacker_precedes_closer_monster_and_neutral_bystander");
+        attacker->state.health = attackerHealth;
+        attacker->state.action = Action::Rest;
+        attacker->state.target = 0;
+        combat.Player().state.aggressor = attacker->GetId();
+        combat.Player().state.threatSeconds = 10;
+        shoot();
+        check(attacker->state.health == attackerHealth - Arcana::BasicAttackDamage,
+              "recent_player_aggressor_remains_retaliation_target");
+
+        combat.arcana->SelectTarget(neutral->GetId());
+        neutral->SetPosition(Arcana::Villages()[1].center);
+        combat.Player().state.cooldown = 0;
+        combat.arcana->Attack();
+        check(combat.Player().state.cooldown == 0 && combat.arcana->attackSeconds == 0,
+              "out_of_range_selection_does_not_redirect_attack");
+        neutral->SetPosition({origin.x + 1, origin.y + 1});
+        combat.arcana->Cast();
+        check(neutral->state.health == neutralHealth - 40 &&
+                  combat.Player().state.manaCurrent < manaBefore,
+              "explicit_selection_applies_to_flame_spell");
+        neutral->state.health = neutralHealth;
+        combat.arcana->SelectTarget(neutral->GetId());
+        neutral->indoors = true;
+        neutral->SetVisible(false);
+        combat.arcana->Update(.01f);
+        neutral->indoors = false;
+        neutral->SetVisible(true);
+        check(combat.arcana->SelectedTarget() == 0, "indoor_transition_clears_selection");
+        combat.arcana->SelectTarget(neutral->GetId());
+        neutral->state.dead = true;
+        check(combat.arcana->SelectedTarget() == 0, "dead_target_is_not_selected");
+        neutral->state.dead = false;
+        combat.arcana->SelectTarget(combat.playerId);
+        check(combat.arcana->SelectedTarget() == 0, "player_cannot_select_self_for_attack");
+    }
     world.messages.clear();
     world.Log(L"simulation", MessageKind::Simulation);
     check(world.messages.empty(), "simulation_messages_do_not_cover_gameplay");
@@ -483,7 +616,8 @@ bool Lena::World::ArcanaSelfTest()
     std::string saveContents;
     {
         std::ifstream input(file, std::ios::binary);
-        saveContents.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+        saveContents.assign(std::istreambuf_iterator<char>(input),
+                            std::istreambuf_iterator<char>());
     }
     saveContents.replace(0, std::string("ARCANA_SAVE_3").size(), "ARCANA_SAVE_2");
     {

@@ -38,7 +38,7 @@ namespace WorldMonitor
     // Public API, DTO collection and profiler calls: main thread only.
     // The worker owns JSON serialization and HTTP; it publishes atomic measurements only.
     std::uint64_t NextEpoch();
-    void Start(const std::string& worldId);
+    void Start(const std::string& worldId, bool openDashboard = true);
     bool IsDue();
     bool Enabled();
     void Publish(Snapshot snapshot);

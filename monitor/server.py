@@ -1,13 +1,23 @@
 """Loopback-only, read-only world telemetry receiver. Python 3.10+, stdlib only."""
 
+import argparse
+import contextlib
+import errno
 import json
 import math
+import os
 import re
+import socket
+import sys
+import tempfile
 import threading
 import time
+import webbrowser
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 PORT = 8765
 MAX_BODY = 1024 * 1024
@@ -17,7 +27,10 @@ STALE_SECONDS = 5
 RETENTION_SECONDS = 3600
 DIST = Path(__file__).resolve().parent / "dist"
 ID = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
+ENTITY_ID = re.compile(r"[A-Za-z0-9_.:-]{1,64}\Z")
 KINDS = ("npc", "monster", "wildlife", "player")
+URL = f"http://127.0.0.1:{PORT}"
+HEALTH = b'{"schema":"world-monitor.health.v1","ready":true}'
 
 
 def require(condition, message):
@@ -27,6 +40,11 @@ def require(condition, message):
 
 def identifier(value):
     require(isinstance(value, str) and ID.fullmatch(value), "Invalid identifier")
+
+
+def entity_identifier(value):
+    # ARCANA runtime keys use namespaces, e.g. arcana:belheim:resident:17.
+    require(isinstance(value, str) and ENTITY_ID.fullmatch(value), "Invalid entity identifier")
 
 
 def number(value, nullable=False):
@@ -76,7 +94,7 @@ def validate(data):
         metrics(town.get("metrics", {}))
     for entity in entities:
         require(isinstance(entity, dict), "Invalid entity")
-        identifier(entity.get("id"))
+        entity_identifier(entity.get("id"))
         require(entity["id"] not in entity_ids, "Duplicate entity ID")
         entity_ids.add(entity["id"])
         require(entity.get("kind") in KINDS, "Invalid entity kind")
@@ -85,7 +103,7 @@ def validate(data):
         require(entity.get("settlement_id") is None or entity["settlement_id"] in town_ids,
                 "Unknown settlement reference")
         if entity.get("target_id") is not None:
-            identifier(entity["target_id"])
+            entity_identifier(entity["target_id"])
         for key in ("alive", "active", "visible", "hostile"):
             require(type(entity.get(key)) is bool, "Expected entity boolean: " + key)
         position = entity.get("position")
@@ -226,6 +244,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.allowed():
             return self.error(403, "Loopback same-origin requests only")
+        if self.path == "/api/health":
+            return self.respond(200, HEALTH)
         if self.path == "/api/state":
             return self.respond(200, json.dumps(self.server.store.state(), ensure_ascii=False,
                                                allow_nan=False, separators=(",", ":")).encode("utf-8"))
@@ -276,6 +296,13 @@ class Server(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(8)
         super().__init__(address, Handler)
 
+    def server_bind(self):
+        # On Windows, SO_REUSEADDR can allow two receivers to bind the same port.
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
@@ -293,10 +320,96 @@ class Server(ThreadingHTTPServer):
             self.slots.release()
 
 
-if __name__ == "__main__":
-    with Server(("127.0.0.1", PORT), Store()) as server:
-        print(f"World monitor: http://127.0.0.1:{PORT} (Ctrl+C to stop)", flush=True)
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, fp, code, message, headers, new_url):
+        return None
+
+
+def receiver_ready():
+    # No environment proxy or redirect; never open a different service's page.
+    try:
+        opener = build_opener(ProxyHandler({}), NoRedirect())
+        with opener.open(Request(URL + "/api/health"), timeout=.25) as response:
+            return response.status == 200 and response.read(len(HEALTH) + 1) == HEALTH
+    except HTTPError as error:
+        if error.code != 404:
+            return False
+        # Older, manually started receivers predate /api/health. Read just the schema prefix.
         try:
-            server.serve_forever()
+            with opener.open(Request(URL + "/api/state"), timeout=.25) as response:
+                return response.status == 200 and re.match(
+                    rb'\{"schema"\s*:\s*"world-monitor\.state\.v1"\s*,', response.read(128)) is not None
+        except (OSError, URLError, ValueError):
+            return False
+    except (OSError, URLError, ValueError):
+        return False
+
+
+def open_dashboard():
+    try:
+        if not webbrowser.open(URL, new=2):
+            print(f"Browser could not open. Visit {URL}", file=sys.stderr, flush=True)
+    except Exception as error:
+        print(f"Browser could not open: {error}. Visit {URL}", file=sys.stderr, flush=True)
+
+
+def open_when_ready():
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        if receiver_ready():
+            open_dashboard()
+            return
+        time.sleep(.1)
+    print("Receiver did not become ready; browser was not opened", file=sys.stderr, flush=True)
+
+
+def run(open_browser=False):
+    if receiver_ready():
+        print(f"Using existing world monitor: {URL}", flush=True)
+        if open_browser:
+            open_dashboard()
+        return 0
+    try:
+        receiver = Server(("127.0.0.1", PORT), Store())
+    except OSError as error:
+        # Concurrent game launches may reach bind before the winner starts serving.
+        if error.errno in (errno.EADDRINUSE, errno.EACCES) or getattr(error, "winerror", None) == 10048:
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                if receiver_ready():
+                    if open_browser:
+                        open_dashboard()
+                    return 0
+                time.sleep(.1)
+        print(f"Cannot start world monitor at {URL}: {error}", file=sys.stderr, flush=True)
+        return 1
+
+    with receiver:
+        print(f"World monitor: {URL} (Ctrl+C to stop)", flush=True)
+        if open_browser:
+            threading.Thread(target=open_when_ready, daemon=True).start()
+        try:
+            receiver.serve_forever()
         except KeyboardInterrupt:
             pass
+    return 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--open-browser", action="store_true")
+    parser.add_argument("--background", action="store_true")
+    args = parser.parse_args()
+    if not args.background:
+        return run(args.open_browser)
+
+    # The game starts this process without a console. Keep diagnostics available.
+    root = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "SimpleGame"
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "monitor-server.log").open("a", encoding="utf-8", buffering=1) as log:
+        with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+            return run(args.open_browser)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

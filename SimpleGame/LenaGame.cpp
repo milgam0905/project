@@ -555,37 +555,48 @@ struct LenaGame::Impl
         text.Draw(1006, 213, L"흰색: 나 · 파랑: 물 · 갈색: 건물", C(.85f, .87f, .82f), .57f);
     }
 
+    std::string PersonSprite(const Lena::Person& person) const
+    {
+        const auto& s = person.state;
+        const std::string model =
+            person.species == Lena::Species::Deer   ? "deer"
+            : person.species == Lena::Species::Wolf ? (person.beast ? "boar" : "wolf")
+            : person.role == Lena::Role::Player     ? "protagonist"
+            : person.role == Lena::Role::Guard || person.role == Lena::Role::Bandit ? "guard"
+            : person.key == "bran_01"                                               ? "blacksmith"
+                                                                                    : "villager";
+        const int direction = WorldGeometry::FacingDirection(person.visualDirection);
+        bool attack = s.action == Lena::Action::Attack || s.action == Lena::Action::Kill;
+        if (person.role == Lena::Role::Player)
+        {
+            attack = world.arcana->attackSeconds > 0;
+        }
+        const char* clip = s.dead                     ? "dead"
+                           : attack                   ? "attack"
+                           : person.motionSeconds > 0 ? "walk"
+                                                      : "idle";
+        int frame =
+            s.dead ? 0
+            : attack && person.role == Lena::Role::Player
+                ? std::min(5, static_cast<int>((1 - world.arcana->attackSeconds / .22f) * 6))
+                : static_cast<int>((person.motionSeconds > 0 ? s.stride : time * 4) +
+                                   static_cast<float>(person.GetId() % 6)) %
+                      6;
+        return model + "." + clip + "." + std::to_string(direction) + "." + std::to_string(frame);
+    }
+
     void DrawPerson(const Lena::Person& person, const SceneView& view)
     {
         const auto& s = person.state;
         auto foot = view.Screen(person);
         if (world.arcana)
         {
-            const std::string model =
-                person.species == Lena::Species::Deer   ? "deer"
-                : person.species == Lena::Species::Wolf ? (person.beast ? "boar" : "wolf")
-                : person.role == Lena::Role::Player     ? "protagonist"
-                : person.role == Lena::Role::Guard || person.role == Lena::Role::Bandit ? "guard"
-                : person.key == "bran_01" ? "blacksmith"
-                                          : "villager";
-            const int direction = WorldGeometry::FacingDirection(person.visualDirection);
-            bool attack = s.action == Lena::Action::Attack || s.action == Lena::Action::Kill;
-            if (person.role == Lena::Role::Player)
-            {
-                attack = world.arcana->attackSeconds > 0;
-            }
-            const char* clip = s.dead                     ? "dead"
-                               : attack                   ? "attack"
-                               : person.motionSeconds > 0 ? "walk"
-                                                          : "idle";
-            int frame =
-                s.dead ? 0
-                : attack && person.role == Lena::Role::Player
-                    ? std::min(5, static_cast<int>((1 - world.arcana->attackSeconds / .22f) * 6))
-                    : static_cast<int>((person.motionSeconds > 0 ? s.stride : time * 4) +
-                                       static_cast<float>(person.GetId() % 6)) %
-                          6;
-            resources.Animate(model, clip, direction, frame, foot);
+            resources.Draw(PersonSprite(person),
+                           foot,
+                           38.f,
+                           1.f,
+                           false,
+                           world.arcana->SelectedTarget() == person.GetId());
         }
         if (s.dead)
         {
@@ -842,12 +853,11 @@ struct LenaGame::Impl
                 L"마법 적성은 혈통으로, 효율은 자연의 이해로. 평민도 지식을 전할 수 있습니다.",
                 ink,
                 .76f);
-            text.Draw(
-                198,
-                341,
-                L"NPC와 동물은 서로 영향을 주며 죽을 수 있습니다. 공격은 주민에게도 맞습니다.",
-                ink,
-                .76f);
+            text.Draw(198,
+                      341,
+                      L"공격: Space/좌클릭 · NPC 우클릭: 대상 지정 · 빈 땅 우클릭: 지정 해제",
+                      ink,
+                      .76f);
             text.Draw(198,
                       384,
                       L"마수 흡수: 직접 전투 기여 후 사망 지점에서 E (세계 시간 60초 이내).",
@@ -927,6 +937,36 @@ void LenaGame::Render()
 void LenaGame::ClearKeys()
 {
     std::fill(std::begin(m->keys), std::end(m->keys), false);
+}
+
+void LenaGame::RightClick(float x, float y)
+{
+    if (!m->world.arcana || m->help || m->world.gameOver || y < 60 || (x >= 990 && y <= 238))
+    {
+        return;
+    }
+    Profiler::Scope scope("combat.target_pick");
+    const SceneView view{m->renderer, m->camera, m->time};
+    Actor::Id selected = 0;
+    float frontDepth = -1e9f;
+    for (auto id : m->world.people)
+    {
+        const auto* p = m->world.Find(id);
+        if (!p || p->role == Lena::Role::Player || p->state.dead || p->indoors ||
+            p->state.surrendered || p->state.detained || !p->IsActive() || !p->IsVisible() ||
+            !view.InView(*p) || !m->world.Visible(m->world.Player().Position(), p->Position()))
+        {
+            continue;
+        }
+        const float depth = WorldGeometry::Project(p->Position()).y - p->Height() + p->depthBias;
+        if ((depth > frontDepth || (depth == frontDepth && id > selected)) &&
+            m->resources.HitTest(m->PersonSprite(*p), view.Screen(*p), {x, y}))
+        {
+            selected = id;
+            frontDepth = depth;
+        }
+    }
+    m->world.arcana->SelectTarget(selected);
 }
 
 bool LenaGame::WantsQuit() const

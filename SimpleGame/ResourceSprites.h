@@ -19,7 +19,12 @@ class ResourceSprites
               RenderPoint foot,
               float pixelsPerMeter = 42.f,
               float opacity = 1.f,
-              bool burned = false) const;
+              bool burned = false,
+              bool outlined = false) const;
+    bool HitTest(const std::string& name,
+                 RenderPoint foot,
+                 RenderPoint cursor,
+                 float pixelsPerMeter = 38.f) const;
     void Animate(const std::string& model,
                  const char* clip,
                  int direction,
@@ -36,5 +41,6 @@ class ResourceSprites
 
     std::map<std::string, Sprite> sprites;
     std::vector<unsigned> pages;
+    std::vector<std::vector<unsigned char>> hitMasks;
     unsigned ground[3]{};
 };

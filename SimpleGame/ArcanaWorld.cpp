@@ -24,6 +24,8 @@ namespace
       public:
         RenderPoint direction;
         float remaining = 1.2f;
+        Actor::Id forcedTarget = 0;
+        unsigned forcedGeneration = 0;
 
         explicit BlueOrb(RenderPoint direction) : Actor("ArcanaBlueOrb"), direction(direction)
         {
@@ -576,7 +578,8 @@ namespace Arcana
                 auto* victim = world.Find(other->state.target);
                 if (other->beast ||
                     (victim && victim->species == Species::Human && victim->role != Role::Bandit &&
-                     (other->state.action == Action::Attack || other->state.action == Action::Hunt)))
+                     (other->state.action == Action::Attack ||
+                      other->state.action == Action::Hunt)))
                 {
                     offer(Action::Attack, other, 180);
                     emergency = true;
@@ -653,6 +656,11 @@ namespace Arcana
     void Module::Update(float dt)
     {
         Profiler::Scope scope("arcana.story_update");
+        if (selectedTarget && !SelectedTarget())
+        {
+            SelectTarget(0);
+        }
+        Profiler::Gauge("combat.target_selected", SelectedTarget() ? 1 : 0);
         attackSeconds = std::max(0.f, attackSeconds - dt);
         UpdateProjectiles(dt);
         UpdateExpansion(dt);
@@ -854,25 +862,11 @@ namespace Arcana
             world.Log(L"현재 마력이 부족하다. 대장간의 풀무 옆에서 [Q]로 휴식할 수 있다.");
             return;
         }
-        Lena::Person* target = nullptr;
-        float distance = 6;
-        if (!experiment)
-        {
-            for (auto id : world.Nearby(player.Position(), 6))
-            {
-                auto* p = world.Find(id);
-                if (p && p != &player && !p->state.dead && p->IsActive() &&
-                    world.Visible(player.Position(), p->Position()) &&
-                    Lena::Distance(player.Position(), p->Position()) < distance)
-                {
-                    target = p;
-                    distance = Lena::Distance(player.Position(), p->Position());
-                }
-            }
-        }
+        Lena::Person* target = experiment ? nullptr : AttackTarget(6);
         if (!experiment && !target)
         {
-            world.Log(L"화염 사거리 안에 보이는 대상이 없다.");
+            world.Log(
+                L"화염 사거리 안에 공격 가능한 대상이 없다. NPC는 우클릭으로 지정할 수 있다.");
             return;
         }
         player.state.manaCurrent -= static_cast<float>(cost);
@@ -895,11 +889,78 @@ namespace Arcana
 
     bool Module::Enemy(const Lena::Person& p) const
     {
-        return p.GetId() != world.playerId && p.IsActive() && !p.state.dead && !p.indoors &&
-               !p.state.surrendered && !p.state.detained &&
-               (p.beast || p.role == Lena::Role::Bandit ||
-                (p.state.target == world.playerId &&
-                 (p.state.action == Lena::Action::Attack || p.state.action == Lena::Action::Hunt)));
+        return Attackable(p) && (p.beast || AttackingPlayer(p));
+    }
+
+    bool Module::Attackable(const Lena::Person& p) const
+    {
+        return p.GetId() != world.playerId && p.IsActive() && p.IsVisible() &&
+               !p.IsPendingDestroy() && !p.state.dead && !p.indoors && !p.state.surrendered &&
+               !p.state.detained;
+    }
+
+    bool Module::AttackingPlayer(const Lena::Person& p) const
+    {
+        using Lena::Action;
+        const auto& player = world.Player().state;
+        return (player.aggressor == p.GetId() && player.threatSeconds > 0) ||
+               (p.state.target == world.playerId &&
+                (p.state.action == Action::Attack || p.state.action == Action::Hunt ||
+                 p.state.action == Action::Kill || p.state.action == Action::Chase ||
+                 p.state.action == Action::Defend));
+    }
+
+    void Module::SelectTarget(Actor::Id id)
+    {
+        const auto* p = world.Find(id);
+        selectedTarget = p && Attackable(*p) ? id : 0;
+        selectedGeneration = selectedTarget ? p->state.generation : 0;
+        Profiler::Count("combat.target_selection_changes");
+    }
+
+    Actor::Id Module::SelectedTarget() const
+    {
+        const auto* p = world.Find(selectedTarget);
+        return p && Attackable(*p) && p->state.generation == selectedGeneration ? selectedTarget
+                                                                                : 0;
+    }
+
+    Lena::Person* Module::AttackTarget(float range) const
+    {
+        const auto origin = world.Player().Position();
+        auto inRange = [&](const Lena::Person& p)
+        {
+            return Lena::Distance(origin, p.Position()) < range &&
+                   world.Visible(origin, p.Position());
+        };
+        if (auto* p = world.Find(SelectedTarget()))
+        {
+            // An explicit target outside range/line of sight never redirects the attack to a
+            // bystander.
+            return inRange(*p) ? p : nullptr;
+        }
+
+        Lena::Person* result = nullptr;
+        float nearest = range;
+        bool defending = false;
+        for (auto id : world.people)
+        {
+            auto* p = world.Find(id);
+            if (!p || !Enemy(*p))
+            {
+                continue;
+            }
+            const bool attacker = AttackingPlayer(*p);
+            const float distance = Lena::Distance(origin, p->Position());
+            if (inRange(*p) &&
+                ((!defending && attacker) || (attacker == defending && distance < nearest)))
+            {
+                result = p;
+                nearest = distance;
+                defending = attacker;
+            }
+        }
+        return result;
     }
 
     void Module::Attack()
@@ -911,24 +972,27 @@ namespace Arcana
             return;
         }
         RenderPoint direction = moveDirection;
-        float nearest = 8;
-        for (auto id : world.people)
+        auto* target = AttackTarget(8);
+        if (!target && SelectedTarget())
         {
-            auto* p = world.Find(id);
-            if (!p || !Enemy(*p))
+            return;
+        }
+        if (target)
+        {
+            const float distance = Lena::Distance(player.Position(), target->Position());
+            if (distance > .000001f)
             {
-                continue;
-            }
-            float distance = Lena::Distance(player.Position(), p->Position());
-            if (distance < nearest && distance > .000001f &&
-                world.Visible(player.Position(), p->Position()))
-            {
-                nearest = distance;
-                direction = {(p->Position().x - player.Position().x) / distance,
-                             (p->Position().y - player.Position().y) / distance};
+                direction = {(target->Position().x - player.Position().x) / distance,
+                             (target->Position().y - player.Position().y) / distance};
             }
         }
         auto& orb = world.scene.Spawn<BlueOrb>(world.scene.Root(), direction);
+        if (target && target->GetId() == SelectedTarget())
+        {
+            // Permission belongs to this shot and generation, not to later selection changes.
+            orb.forcedTarget = target->GetId();
+            orb.forcedGeneration = target->state.generation;
+        }
         orb.SetPosition(player.Position());
         projectiles.push_back(orb.GetId());
         player.state.cooldown = .55f;
@@ -968,7 +1032,10 @@ namespace Arcana
                 for (auto personId : world.people)
                 {
                     auto* p = world.Find(personId);
-                    if (!p || !Enemy(*p))
+                    const bool explicitlyTargeted = p && p->GetId() == orb->forcedTarget &&
+                                                    p->state.generation == orb->forcedGeneration &&
+                                                    Attackable(*p);
+                    if (!p || (!Enemy(*p) && !explicitlyTargeted))
                     {
                         continue;
                     }
@@ -1012,6 +1079,8 @@ namespace Arcana
             }
         }
         projectiles.clear();
+        selectedTarget = 0;
+        selectedGeneration = 0;
         attackSeconds = 0;
         moveDirection = {.7071068f, .7071068f};
     }

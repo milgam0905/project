@@ -18,6 +18,10 @@ Windows 시스템 DLL과 OpenGL 2.1 호환 드라이버는 여전히 필요하�
 
 배포에는 새로 빌드된 `SimpleGame.exe`와 같은 출력 폴더의 `assets/` 및 `licenses/`를 함께 넣는다.
 프로젝트는 DB, 로우폴리 스프라이트, 한글 대체 글꼴과 라이선스를 빌드 후 자동 복사한다.
+게임의 모니터 자동 실행을 위해 출력 폴더의 `monitor/`도 함께 배포한다.
+모니터에는 Python 3.10 이상(`py` 또는 `python` PATH 등록)이 필요하다. 게임은 수신기를
+백그라운드로 시작하거나 기존 수신기를 재사용하고 준비 후 기본 브라우저를 연다.
+`--no-monitor-ui`는 이 자동 실행만 끄며 JSON 전송은 유지한다.
 이전 실행 폴더의 FreeGLUT/GLEW DLL은 새 배포에 포함하지 않는다.
 이 절차는 Windows용이다. 창 라이브러리는 교체됐지만 게임은 GDI 글꼴, WIC 이미지,
 Windows SQLite 및 WinHTTP를 사용하므로 Linux/macOS 빌드는 아직 지원하지 않는다.
