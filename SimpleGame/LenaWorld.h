@@ -158,6 +158,7 @@ namespace Lena
         static constexpr float Extent = 26;
         static constexpr int Side = 104;
         float extent = Extent;
+        bool rectangularMap = false;
         RenderPoint lakeCenter{14, -8};
         int side = Side, bucketSide = 9;
         SceneGraph scene;
@@ -174,7 +175,7 @@ namespace Lena
         bool hunting = false, corridor = false, gameOver = false;
         double corridorWork = 0;
         Actor::Id playerId = 0, liaId = 0, edwinId = 0, darianId = 0, selinId = 0;
-        const RenderPoint canal{-17, -17}, square{0, 3}, forest{15, 12}, board{0, 5};
+        RenderPoint canal{-17, -17}, square{0, 3}, forest{15, 12}, board{0, 5};
 
         explicit World(bool arcanaMode = false);
         ~World();
@@ -188,6 +189,7 @@ namespace Lena
         bool Walkable(RenderPoint position) const;
         bool Visible(RenderPoint a, RenderPoint b) const;
         bool Water(RenderPoint position) const;
+        bool InBounds(RenderPoint position, float margin = 0) const;
         RenderPoint Safe(RenderPoint position) const;
         void PlayerAttack();
         void Interact();
