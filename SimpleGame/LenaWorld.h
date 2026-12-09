@@ -181,6 +181,7 @@ namespace Lena
         std::unique_ptr<Arcana::Module> arcana;
         static bool SelfTest();
         static bool ArcanaSelfTest();
+        static bool ArcanaEventSelfTest();
         Person* Find(Actor::Id id) const;
         Person& Player() const;
         void Update(float dt);

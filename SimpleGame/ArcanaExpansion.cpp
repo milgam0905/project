@@ -204,6 +204,7 @@ namespace Arcana
     void Module::UpdateExpansion(float dt)
     {
         Profiler::Scope scope("arcana.expansion_update");
+        UpdateEvents(dt);
         int monsters = 0, carriers = 0, indoorCount = 0, returningCount = 0;
         bool indexChanged = false;
         auto& remnants = progress.remnants;

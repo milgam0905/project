@@ -3,6 +3,7 @@
 #include "bp/native.hpp"
 #include "LenaWorld.h"
 #include <iosfwd>
+#include <cstdint>
 #include <memory>
 
 namespace Arcana
@@ -29,6 +30,40 @@ namespace Arcana
         double minute = 0, mana = 0;
     };
 
+    enum class EventDuty
+    {
+        Raider,
+        Defender,
+        Messenger,
+        Hunter,
+        Returning,
+        Shelter
+    };
+
+    struct EventAssignment
+    {
+        EventDuty duty = EventDuty::Returning;
+        unsigned generation = 0;
+        int village = 0;
+        Actor::Id target = 0;
+        unsigned targetGeneration = 0;
+        float cargo = 0;
+        float remaining = 240;
+    };
+
+    struct VillageEvents
+    {
+        int raidVillage = -1;
+        float raidRemaining = 0, assemblyRemaining = 0;
+        float nextRaid = 90;
+        bool alarm = false;
+        unsigned donors = 0;
+        std::uint32_t random = 0xA4CA742u;
+        RenderPoint rally{0, 0};
+        std::array<float, 5> nextHunt{{40, 55, 70, 85, 100}};
+        std::map<Actor::Id, EventAssignment> assignments;
+    };
+
     struct Progress
     {
         int step = 0;
@@ -42,6 +77,7 @@ namespace Arcana
         std::uint64_t respawnSequence = 0;
         double lastEconomy = 0;
         std::vector<Remnant> remnants;
+        VillageEvents events;
     };
 
     // Content IDs remain database TEXT IDs; SceneGraph alone owns the live Actors.
@@ -117,5 +153,21 @@ namespace Arcana
         void AssignHomes();
         bool WorkDue(const Lena::Person& person) const;
         bool WantsHome(const Lena::Person& person) const;
+        float eventPulse = 0;
+        void UpdateEvents(float dt);
+        bool DecideEvent(Lena::Person& person);
+        bool Sheltering(const Lena::Person& person) const;
+        bool Combatant(const Lena::Person& person) const;
+        void AssignEvent(Lena::Person& person,
+                         EventDuty duty,
+                         int village,
+                         Lena::Person* target = nullptr);
+        void StartRaid();
+        void EndRaid();
+        void RequestAid();
+        void StartHunt(int village);
+        unsigned EventRandom(unsigned limit);
+        void WriteEvents(std::ostream& out) const;
+        bool ReadEvents(std::istream& in, VillageEvents& events) const;
     };
 } // namespace Arcana

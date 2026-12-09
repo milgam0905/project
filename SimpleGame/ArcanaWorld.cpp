@@ -376,7 +376,16 @@ namespace Arcana
             e.profile = "herbivore";
             e.region = e.homeRegion = "north_forest";
             e.health = maximum.at("deer");
-            add(e, {-25.f + i % 7, 12.f + i / 7}, Role::Resident, -1);
+            const int village = i % 5;
+            const auto center = Villages()[village].center;
+            const float angle = static_cast<float>(i / 5) * 1.047198f;
+            const float radius = VillageRadius + 7.f;
+            e.region = e.homeRegion = Villages()[village].region;
+            add(e,
+                world.Safe(
+                    {center.x + std::cos(angle) * radius, center.y + std::sin(angle) * radius}),
+                Role::Resident,
+                -1);
         }
         Query traits(database,
                      "SELECT entity_id,trait,value FROM entity_traits ORDER BY entity_id,trait");
@@ -431,6 +440,10 @@ namespace Arcana
     {
         Profiler::Scope scope("arcana.wbg_decide");
         using namespace Lena;
+        if (DecideEvent(p))
+        {
+            return;
+        }
         Host host;
         auto offer = [&](Action action, Person* target, double utility)
         {
@@ -595,7 +608,10 @@ namespace Arcana
             {
                 offer(Action::Attack, other, 110);
             }
-            if (p.species == Species::Deer && other->species == Species::Wolf && distance < 5)
+            if (p.species == Species::Deer &&
+                ((other->species == Species::Wolf && distance < 5) ||
+                 (other->species == Species::Human && other->state.action == Action::Hunt &&
+                  other->state.target == p.GetId() && distance < 7)))
             {
                 offer(Action::Flee, other, 150);
             }
@@ -1142,6 +1158,11 @@ namespace Arcana
             FillVillages(snapshot);
             snapshot.metrics["arcana.village_count"] = 5;
             snapshot.metrics["arcana.monster_capacity"] = 100;
+            snapshot.metrics["events.raid_village"] = progress.events.raidVillage;
+            snapshot.metrics["events.raid_alarm"] = progress.events.alarm ? 1 : 0;
+            snapshot.metrics["events.next_raid_seconds"] = progress.events.nextRaid;
+            snapshot.metrics["events.assignments"] =
+                static_cast<double>(progress.events.assignments.size());
         }
         for (auto& entry : snapshot.entities)
         {
@@ -1169,6 +1190,21 @@ namespace Arcana
                 {
                     entry.actionLabel += L" / 귀가 중";
                 }
+                const auto duty = progress.events.assignments.find(p->GetId());
+                if (duty != progress.events.assignments.end())
+                {
+                    entry.metrics["event_duty"] = static_cast<int>(duty->second.duty);
+                    entry.metrics["event_village"] = duty->second.village;
+                    entry.metrics["hunting_cargo"] = duty->second.cargo;
+                    static const wchar_t* duties[] = {L"마을 침공",
+                                                      L"마을 방어",
+                                                      L"지원 요청 전령",
+                                                      L"식량 사냥",
+                                                      L"귀환",
+                                                      L"대피"};
+                    entry.actionLabel +=
+                        std::wstring(L" / ") + duties[static_cast<int>(duty->second.duty)];
+                }
                 entry.metrics["courier"] = p->courier ? 1 : 0;
                 entry.metrics["travel_destination"] = p->state.travelTown;
                 entry.metrics["known_rumors"] = static_cast<double>(p->state.known.size());
@@ -1187,7 +1223,7 @@ namespace Arcana
 
     void Module::Write(std::ostream& out) const
     {
-        out << "ARCANA_PROGRESS_2 " << progress.step << ' ' << progress.combustion << ' '
+        out << "ARCANA_PROGRESS_3 " << progress.step << ' ' << progress.combustion << ' '
             << progress.dispatched << ' ' << progress.boarKills << ' ' << progress.disturbance
             << ' ' << progress.dispatchPosition.x << ' ' << progress.dispatchPosition.y << ' '
             << progress.respawnSequence << ' ' << progress.lastEconomy << '\n';
@@ -1213,6 +1249,7 @@ namespace Arcana
                 << a.startedSeconds << ' ' << a.minimumEndSeconds << ' ' << a.cooldownUntilSeconds
                 << '\n';
         }
+        WriteEvents(out);
     }
 
     bool Module::Read(std::istream& in, Progress& result, double minutes, bool legacyLayout) const
@@ -1235,12 +1272,12 @@ namespace Arcana
         in >> tag >> result.step >> result.combustion >> result.dispatched >> result.boarKills >>
             result.disturbance >> result.dispatchPosition.x >> result.dispatchPosition.y >>
             result.respawnSequence >> result.lastEconomy;
-        if (!in || tag != "ARCANA_PROGRESS_2" || result.step < 0 || result.step > 7 ||
-            result.combustion != (result.step >= 6) || result.boarKills > 1000000 ||
-            !std::isfinite(result.disturbance) || result.disturbance < 0 ||
-            result.disturbance > 100 || !restorePosition(result.dispatchPosition) ||
-            !std::isfinite(result.lastEconomy) || result.lastEconomy < 0 ||
-            result.lastEconomy > minutes * 60)
+        if (!in || (tag != "ARCANA_PROGRESS_2" && tag != "ARCANA_PROGRESS_3") || result.step < 0 ||
+            result.step > 7 || result.combustion != (result.step >= 6) ||
+            result.boarKills > 1000000 || !std::isfinite(result.disturbance) ||
+            result.disturbance < 0 || result.disturbance > 100 ||
+            !restorePosition(result.dispatchPosition) || !std::isfinite(result.lastEconomy) ||
+            result.lastEconomy < 0 || result.lastEconomy > minutes * 60)
         {
             return false;
         }
@@ -1312,7 +1349,7 @@ namespace Arcana
                 return false;
             }
         }
-        return true;
+        return tag != "ARCANA_PROGRESS_3" || ReadEvents(in, result.events);
     }
 
     void Module::Restore(Progress value)
@@ -1326,6 +1363,7 @@ namespace Arcana
             }
         }
         progress = std::move(value);
+        eventPulse = 0;
         world.town = progress.towns[0];
         for (auto& remnant : progress.remnants)
         {

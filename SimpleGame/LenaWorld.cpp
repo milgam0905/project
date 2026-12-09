@@ -1040,10 +1040,11 @@ namespace Lena
         {
             target = nullptr;
         }
-        float speed = p.beast                      ? 1.4f
-                      : p.species == Species::Deer ? 3.8f
-                      : p.species == Species::Wolf ? 3.5f
-                                                   : 2.4f;
+        float speed = arcana && p.species == Species::Human && s.action == Action::Hunt ? 4.4f
+                      : p.beast                                                         ? 1.4f
+                      : p.species == Species::Deer                                      ? 3.8f
+                      : p.species == Species::Wolf                                      ? 3.5f
+                                                                                        : 2.4f;
         auto approach = [&](RenderPoint point)
         {
             return Move(p, point, speed * dt);
@@ -2224,6 +2225,22 @@ namespace Lena
         {
             if (!deathVictims.count({remnant.slot, remnant.generation}) ||
                 savedGeneration(remnant.slot) <= remnant.generation)
+            {
+                return false;
+            }
+        }
+        for (const auto& pair : arcanaProgress.events.assignments)
+        {
+            const auto& assignment = pair.second;
+            const auto index = static_cast<size_t>(
+                std::find(people.begin(), people.end(), pair.first) - people.begin());
+            // Duties may be removed on the next event tick after a death or monster respawn.
+            // A stale generation can never claim a replacement actor or its inventory.
+            if (assignment.generation > savedGeneration(pair.first) ||
+                (assignment.target &&
+                 assignment.targetGeneration > savedGeneration(assignment.target)) ||
+                (assignment.generation == savedGeneration(pair.first) &&
+                 assignment.cargo > states[index].food))
             {
                 return false;
             }
