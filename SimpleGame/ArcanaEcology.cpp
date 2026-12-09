@@ -16,10 +16,9 @@ namespace Arcana
         float RoadDistance(RenderPoint p)
         {
             float result = std::numeric_limits<float>::max();
-            const auto start = Villages()[0].center;
-            for (size_t i = 1; i < Villages().size(); ++i)
+            for (const auto& road : Roads())
             {
-                const auto end = Villages()[i].center;
+                const auto start = road.start, end = road.end;
                 const float dx = end.x - start.x, dy = end.y - start.y;
                 const float t = std::clamp(
                     ((p.x - start.x) * dx + (p.y - start.y) * dy) / (dx * dx + dy * dy), 0.f, 1.f);
@@ -52,6 +51,16 @@ namespace Arcana
         return result;
     }
 
+    float VillageClearance(RenderPoint p)
+    {
+        float result = std::numeric_limits<float>::max();
+        for (const auto& village : Villages())
+        {
+            result = std::min(result, Lena::Distance(p, village.center) - village.radius);
+        }
+        return result;
+    }
+
     void Module::PrepareEcology()
     {
         Profiler::Scope scope("ecology.habitats_build");
@@ -66,14 +75,13 @@ namespace Arcana
             {
                 RenderPoint p{x + (UnitRandom(random) - .5f) * 1.5f,
                               y + (UnitRandom(random) - .5f) * 1.5f};
-                const float village = DistanceFromVillage(p), road = RoadDistance(p);
-                const float forest = std::clamp((village - VillageRadius - 2) / 40, 0.f, 1.f);
+                const float village = VillageClearance(p), road = RoadDistance(p);
+                const float forest = std::clamp((village - 2) / 40, 0.f, 1.f);
                 const float cover = std::clamp((road - 2) / 12, 0.f, 1.f);
                 const float weight = .04f + .96f * forest * forest * (.25f + .75f * cover);
                 const float monsterRank = -std::log(UnitRandom(random)) / weight;
                 const float wildlifeRank = -std::log(UnitRandom(random)) / weight;
-                if (village >= VillageRadius + 2 && Lena::Distance(p, world.canal) > 8 &&
-                    world.Walkable(p))
+                if (village >= 2 && Lena::Distance(p, world.canal) > 8 && world.Walkable(p))
                 {
                     candidates.push_back({p, village, road, monsterRank, wildlifeRank});
                 }
@@ -120,13 +128,12 @@ namespace Arcana
                                });
         };
         // A few quiet encounters at village outskirts, most wildlife deeper in the forest.
-        for (int village : {0, 3})
+        for (int village : {StartingVillage, 0})
         {
             for (const auto& site : candidates)
             {
                 if (Location(site.point) < 0 && Location(site.point, 1e9f) == village &&
-                    site.villageDistance < VillageRadius + 10 && site.roadDistance > 4 &&
-                    !occupied(site.point))
+                    site.villageDistance < 10 && site.roadDistance > 4 && !occupied(site.point))
                 {
                     wildlifeSpawns.push_back(site.point);
                     break;
@@ -135,7 +142,7 @@ namespace Arcana
         }
         for (const auto& site : candidates)
         {
-            if (site.villageDistance < VillageRadius + 15 || site.roadDistance < 4)
+            if (site.villageDistance < 15 || site.roadDistance < 4)
             {
                 continue;
             }
@@ -182,7 +189,7 @@ namespace Arcana
         {
             const float angle = phase + i * 2.399963f;
             RenderPoint point{p.home.x + std::cos(angle) * 4, p.home.y + std::sin(angle) * 4};
-            if (world.Walkable(point) && DistanceFromVillage(point) >= VillageRadius + 1 &&
+            if (world.Walkable(point) && VillageClearance(point) >= 1 &&
                 (!p.beast || Lena::Distance(point, world.canal) > 26))
             {
                 return point;
@@ -204,8 +211,8 @@ namespace Arcana
             const auto previous = p->state.habitat;
             if (p->beast)
             {
-                if (DistanceFromVillage(previous) >= VillageRadius + 2 &&
-                    RoadDistance(previous) >= 8 && Lena::Distance(previous, world.canal) > 26)
+                if (VillageClearance(previous) >= 2 && RoadDistance(previous) >= 8 &&
+                    Lena::Distance(previous, world.canal) > 26)
                 {
                     continue;
                 }

@@ -234,11 +234,11 @@ namespace Arcana
         }
         PrepareEcology();
         std::map<std::string, RenderPoint> positions = {{"player", world.canal},
-                                                        {"serdin_01", {-13, -14}},
+                                                        {"serdin_01", {-79, -34}},
                                                         {"bran_01", forge},
                                                         {"leon_01", outpost},
-                                                        {"thomas_01", {-4, 3}},
-                                                        {"ella_01", {3, 4}},
+                                                        {"thomas_01", {-80, -40}},
+                                                        {"ella_01", {-77, -37}},
                                                         {"isela_01", Villages()[1].center},
                                                         {"beast_01", monsterSpawns.front()},
                                                         {"wolf_01", wildlifeSpawns.back()}};
@@ -267,6 +267,23 @@ namespace Arcana
             actorIds[p.key] = p.GetId();
             return p.GetId();
         };
+        // Seed the lord first so household zero is the castle rather than a cottage.
+        const auto nobleTemplate = std::find_if(content.entities.begin(),
+                                                content.entities.end(),
+                                                [](const bp::native::Entity& e)
+                                                {
+                                                    return e.id == "serdin_01";
+                                                });
+        if (nobleTemplate == content.entities.end())
+        {
+            throw std::runtime_error("ARCANA noble template missing");
+        }
+        auto noble = *nobleTemplate;
+        noble.id = "arcana:belheim:lord";
+        noble.name = "벨하임 영주 (귀족)";
+        noble.occupation = "lord";
+        add(noble, {0, 5.8f}, Role::Resident, 0);
+        progress.dispatchPosition = outpost;
         for (const auto& entity : content.entities)
         {
             auto position = positions.find(entity.id);
@@ -282,7 +299,7 @@ namespace Arcana
                             : Role::Resident;
             int village = entity.kind != "human" || role == Role::Player ? -1
                           : entity.id == "isela_01"                      ? 1
-                                                                         : 0;
+                                                                         : StartingVillage;
             auto id = add(entity, position->second, role, village);
             if (role == Role::Player)
             {
@@ -324,21 +341,22 @@ namespace Arcana
             {
                 named += world.Find(id)->settlement == v;
             }
-            const auto center = Villages()[v].center;
-            for (int i = named; i < 20; ++i)
+            const auto center = Market(v);
+            const int capacity = Villages()[v].population;
+            for (int i = named; i < capacity; ++i)
             {
                 auto entity = definitions.at("thomas_01");
                 entity.id = "arcana:" + Villages()[v].id + ":resident:" + std::to_string(i);
                 entity.name = "주민 " + std::to_string(i + 1);
-                Role role = i >= 18      ? Role::Merchant
-                            : i == 17    ? Role::Bandit
-                            : i % 7 == 0 ? Role::Healer
-                            : i % 5 == 0 ? Role::Guard
-                            : i % 4 == 0 ? Role::Merchant
-                                         : Role::Resident;
+                Role role = i >= capacity - 2   ? Role::Merchant
+                            : i == capacity - 3 ? Role::Bandit
+                            : i % 7 == 0        ? Role::Healer
+                            : i % 5 == 0        ? Role::Guard
+                            : i % 4 == 0        ? Role::Merchant
+                                                : Role::Resident;
                 auto id = add(entity, {center.x + i % 5 - 2, center.y + i / 5 - 1}, role, v);
                 auto* p = world.Find(id);
-                p->courier = i >= 18;
+                p->courier = i >= capacity - 2;
                 p->state.food = 1;
                 Town(v).food = std::max(0.0, Town(v).food - 1);
                 if (role == Role::Healer)
@@ -352,9 +370,10 @@ namespace Arcana
                 }
                 if (p->courier)
                 {
-                    p->displayName = Villages()[v].name + L" 행상 " + std::to_wstring(i - 17);
-                    p->state.travelTown = v == 0 ? (i - 18) + 1 : 0;
-                    p->state.travelWait = 5.f + (i - 18) * 4;
+                    p->displayName =
+                        Villages()[v].name + L" 행상 " + std::to_wstring(i - capacity + 3);
+                    p->state.travelTown = v == 0 ? (i - capacity + 2) + 1 : 0;
+                    p->state.travelWait = 5.f + (i - capacity + 2) * 4;
                 }
             }
         }
@@ -411,10 +430,11 @@ namespace Arcana
         }
         AssignHomes();
         world.RebuildIndex();
-        world.Log(L"아르카나 : ARCANA — 다섯 마을과 숲길. 소식은 사람의 발로 전해진다.",
+        world.Log(L"아르카나 : ARCANA — 중앙 도시와 네 마을. 소식은 사람의 발로 전해진다.",
                   Lena::MessageKind::Simulation);
-        world.Log(L"[E] 불탄 집 조사. 중앙 벨하임에서 네 마을로 이어지는 도로를 이용하세요.",
-                  Lena::MessageKind::Simulation);
+        world.Log(
+            L"[E] 11시 방향 북부 숲 마을의 불탄 집 조사. 중앙 벨하임에는 영주의 성이 있습니다.",
+            Lena::MessageKind::Simulation);
     }
 
     Lena::Person* Module::Named(const std::string& id) const
@@ -495,7 +515,7 @@ namespace Arcana
         {
             if (s.travelWait <= 0 && s.travelTown >= 0)
             {
-                s.destination = world.Safe(Villages()[s.travelTown].center);
+                s.destination = world.Safe(Market(s.travelTown));
                 offer(Action::Travel, nullptr, 65);
             }
             else
@@ -509,7 +529,7 @@ namespace Arcana
         }
         if (p.indoors && s.hunger > 45 && s.food < 1 && s.coins >= 2)
         {
-            const auto center = Villages()[p.settlement].center;
+            const auto center = Market(p.settlement);
             s.destination = world.Safe({center.x + 3, center.y + 2});
             offer(Action::Travel, nullptr, s.hunger + 12);
         }
@@ -536,7 +556,7 @@ namespace Arcana
             leave = bp::native::shouldLeaveTerritory(entity, area, content.events);
             if (leave)
             {
-                p.state.destination = Villages()[Location(p.Position(), 1e9f)].center;
+                p.state.destination = world.Safe(Market(Location(p.Position(), 1e9f)));
                 offer(Action::Travel, nullptr, 60);
             }
         }
@@ -758,7 +778,7 @@ namespace Arcana
         {
             ++progress.step;
             world.Log(
-                L"세르딘: 그 수첩은 함부로 펼치지 마라. 벨하임의 브란이라면 풀무 그림을 읽겠지.",
+                L"세르딘: 그 수첩은 함부로 펼치지 마라. 이 마을의 브란이라면 풀무 그림을 읽겠지.",
                 Lena::MessageKind::Dialogue);
             return;
         }
@@ -1160,18 +1180,18 @@ namespace Arcana
                 {
                     continue;
                 }
-                const float distance = DistanceFromVillage(p->Position());
+                const float distance = VillageClearance(p->Position());
                 if (p->beast)
                 {
-                    monstersNear += distance < 35;
-                    monstersMiddle += distance >= 35 && distance < 55;
-                    monstersDeep += distance >= 55;
+                    monstersNear += distance < 15;
+                    monstersMiddle += distance >= 15 && distance < 35;
+                    monstersDeep += distance >= 35;
                 }
                 else
                 {
-                    wildlifeNear += distance < 35;
-                    wildlifeMiddle += distance >= 35 && distance < 55;
-                    wildlifeDeep += distance >= 55;
+                    wildlifeNear += distance < 15;
+                    wildlifeMiddle += distance >= 15 && distance < 35;
+                    wildlifeDeep += distance >= 35;
                 }
             }
             snapshot.metrics["ecology.wildlife_near_village"] = wildlifeNear;

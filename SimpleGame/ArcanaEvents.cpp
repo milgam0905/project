@@ -202,7 +202,8 @@ namespace Arcana
             if (!p || p->state.dead || p->state.detained || p->state.surrendered ||
                 p->state.health <= 40 || p->species != Species::Human || Combatant(*p) ||
                 p->role == Role::Player || p->role == Role::Bandit || p->key == "serdin_01" ||
-                p->key == "bran_01" || Location(p->Position(), VillageRadius + 10) != e.raidVillage)
+                p->key == "bran_01" ||
+                Location(p->Position(), Villages()[e.raidVillage].radius + 10) != e.raidVillage)
             {
                 continue;
             }
@@ -359,11 +360,11 @@ namespace Arcana
             }
             else if (assignment.duty == EventDuty::Raider)
             {
-                travel(e.assemblyRemaining > 0 ? e.rally : Villages()[assignment.village].center);
+                travel(e.assemblyRemaining > 0 ? e.rally : Market(assignment.village));
             }
             else
             {
-                const auto center = Villages()[assignment.village].center;
+                const auto center = Market(assignment.village);
                 const float distance = std::max(1.f, Distance(center, e.rally));
                 const float offset = static_cast<float>(p.GetId() % 3) - 1.f;
                 travel({center.x + (e.rally.x - center.x) / distance * 7 + offset,
@@ -405,11 +406,11 @@ namespace Arcana
             }
             else
             {
-                travel(Villages()[assignment.village].center);
+                travel(Market(assignment.village));
             }
             return true;
         }
-        travel(p.beast ? p.home : Villages()[assignment.village].center);
+        travel(p.beast ? p.home : Market(assignment.village));
         return true;
     }
 
@@ -446,7 +447,8 @@ namespace Arcana
             defenders += assignment.duty == EventDuty::Defender && p->state.health > 12;
             hunters += assignment.duty == EventDuty::Hunter;
             if (assignment.duty == EventDuty::Raider &&
-                Distance(p->Position(), Villages()[assignment.village].center) < VillageRadius + 8)
+                Distance(p->Position(), Villages()[assignment.village].center) <
+                    Villages()[assignment.village].radius + 8)
             {
                 if (!e.alarm)
                 {
@@ -529,7 +531,7 @@ namespace Arcana
             }
             if (assignment.duty == EventDuty::Returning)
             {
-                const auto destination = p->beast ? p->home : Villages()[assignment.village].center;
+                const auto destination = p->beast ? p->home : Market(assignment.village);
                 const bool arrived = Distance(p->Position(), destination) < 2 && !p->indoors;
                 if (arrived || assignment.remaining <= 0)
                 {
@@ -571,7 +573,8 @@ namespace Arcana
                     auto* p = world.Find(id);
                     if (!p || p->species != Species::Human || p->role == Role::Player ||
                         p->state.dead || p->state.detained || p->state.surrendered ||
-                        Location(p->Position(), VillageRadius + 10) != e.raidVillage)
+                        Location(p->Position(), Villages()[e.raidVillage].radius + 10) !=
+                            e.raidVillage)
                     {
                         continue;
                     }

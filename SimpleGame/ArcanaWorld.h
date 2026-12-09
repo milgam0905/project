@@ -9,19 +9,35 @@
 namespace Arcana
 {
     constexpr float BasicAttackDamage = 60.f;
-    constexpr int HousesPerVillage = 20;
-    constexpr float VillageRadius = 20.f;
+    constexpr int StartingVillage = 4;
+    constexpr float MapHalfPixels = 5040.f;
 
     struct Village
     {
         std::string id, region;
         std::wstring name;
         RenderPoint center;
+        int population;
+        float radius;
     };
 
     const std::array<Village, 5>& Villages();
+
+    struct Road
+    {
+        RenderPoint start, end;
+    };
+
+    const std::array<Road, 10>& Roads();
+    RenderPoint Market(int village);
+    std::array<RenderPoint, 4> MapCorners();
+    bool InsideMap(RenderPoint point, float margin = 0);
+    bool CastleFootprint(RenderPoint point, float margin = 0);
+    int HouseOffset(int village);
+    int TotalResidents();
     void BuildVillageHouses(Lena::World& world);
     float DistanceFromVillage(RenderPoint point);
+    float VillageClearance(RenderPoint point);
 
     struct Remnant
     {
@@ -109,12 +125,12 @@ namespace Arcana
                   bool legacyLayout = false) const;
         void Restore(Progress progress);
         const Progress& State() const;
-        const RenderPoint forge{-4, 5};
-        const RenderPoint outpost{7, 5};
-        const RenderPoint territory{18, 16};
+        const RenderPoint forge{-85, -40};
+        const RenderPoint outpost{-75, -40};
+        const RenderPoint territory{-55, -25};
         Lena::Town& Town(int village);
         const Lena::Town& Town(int village) const;
-        int Location(RenderPoint point, float radius = VillageRadius) const;
+        int Location(RenderPoint point, float radius = -1.f) const;
         Lena::Person* LocalGuard(const Lena::Person& reporter) const;
         RenderPoint DrinkingPoint(const Lena::Person& person) const;
         RenderPoint WanderPoint(const Lena::Person& person, float phase) const;

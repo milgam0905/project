@@ -145,8 +145,14 @@ namespace Lena
     World::World(bool arcanaMode)
     {
         Profiler::Scope scope("lena.initialize");
-        extent = arcanaMode ? 104.f : Extent;
-        lakeCenter = arcanaMode ? RenderPoint{16, -3} : RenderPoint{14, -8};
+        rectangularMap = arcanaMode;
+        extent = arcanaMode ? 180.f : Extent;
+        if (arcanaMode)
+        {
+            canal = {-83, -37};
+            square = Arcana::Market(0);
+        }
+        lakeCenter = arcanaMode ? RenderPoint{35, -30} : RenderPoint{14, -8};
         side = static_cast<int>(extent * 4);
         bucketSide = static_cast<int>(std::ceil(extent * 2 / 6));
         walk.resize(side * side);
@@ -159,29 +165,85 @@ namespace Lena
         }
         if (arcanaMode)
         {
-            for (int i = 0; i < 360; ++i)
+            Profiler::Scope vegetationScope("arcana.vegetation_layout_build");
+            // Stable jittered cells cover the whole map without the old 199-position cycle.
+            auto roadDistance = [](RenderPoint p, RenderPoint a, RenderPoint b)
             {
-                RenderPoint p{static_cast<float>((i * 37) % 199 - 99),
-                              static_cast<float>((i * 71) % 199 - 99)};
-                bool clear = Distance(p, canal) < 4 || Water(p);
+                const float dx = b.x - a.x, dy = b.y - a.y;
+                const float t = std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) /
+                                               std::max(1.f, dx * dx + dy * dy),
+                                           0.f,
+                                           1.f);
+                return Distance(p, {a.x + dx * t, a.y + dy * t});
+            };
+            auto plant = [&](RenderPoint p)
+            {
+                if (!InBounds(p, 3) || Distance(p, canal) < 6 || Water(p))
+                {
+                    return;
+                }
                 for (const auto& village : Arcana::Villages())
                 {
-                    auto a = Arcana::Villages()[0].center;
-                    auto b = village.center;
-                    float dx = b.x - a.x, dy = b.y - a.y;
-                    float t = std::max(0.f,
-                                       std::min(1.f,
-                                                ((p.x - a.x) * dx + (p.y - a.y) * dy) /
-                                                    std::max(1.f, dx * dx + dy * dy)));
-                    clear = clear || Distance(p, village.center) < Arcana::VillageRadius + 1 ||
-                            Distance(p, {a.x + dx * t, a.y + dy * t}) < 2;
+                    if (Distance(p, village.center) < village.radius + 1)
+                    {
+                        return;
+                    }
                 }
-                if (!clear)
+                for (const auto& road : Arcana::Roads())
                 {
-                    trees.push_back(p);
+                    if (roadDistance(p, road.start, road.end) < 3.2f)
+                    {
+                        return;
+                    }
+                }
+                for (auto house : houses)
+                {
+                    if (Distance(p, house) < 3.5f)
+                    {
+                        return;
+                    }
+                }
+                for (auto tree : trees)
+                {
+                    if (Distance(p, tree) < 1.9f)
+                    {
+                        return;
+                    }
+                }
+                trees.push_back(p);
+            };
+
+            // Three distinct outer woods; gaps between trunks remain traversable.
+            const std::array<RenderPoint, 3> woods = {{{-88, 8}, {60, -60}, {10, 125}}};
+            for (size_t wood = 0; wood < woods.size(); ++wood)
+            {
+                for (int y = -5; y <= 5; ++y)
+                {
+                    for (int x = -6; x <= 6; ++x)
+                    {
+                        const float dx = x * 2.7f + std::sin(x * 7.f + y * 3.f) * .65f;
+                        const float dy = y * 2.7f + std::cos(x * 3.f - y * 5.f) * .65f;
+                        const float edge = 1.f + .12f * std::sin(x * 2.f + y + wood * 3.f);
+                        if (dx * dx / 256.f + dy * dy / 169.f < edge)
+                        {
+                            plant({woods[wood].x + dx, woods[wood].y + dy});
+                        }
+                    }
                 }
             }
+            const size_t forestTrees = trees.size();
+            for (int y = -23; y <= 23; ++y)
+            {
+                for (int x = -23; x <= 23; ++x)
+                {
+                    plant({x * 7.4f + std::sin(x * 13.f + y * 7.f) * 2.f,
+                           y * 7.4f + std::cos(x * 5.f - y * 11.f) * 2.f});
+                }
+            }
+            Profiler::Gauge("arcana.forest_tree_count", static_cast<double>(forestTrees));
+            Profiler::Gauge("arcana.tree_count", static_cast<double>(trees.size()));
         }
+
         for (int i = 0; !arcanaMode && i < 130; ++i)
         {
             RenderPoint p{static_cast<float>((i * 37) % 49 - 24),
@@ -306,6 +368,13 @@ namespace Lena
         return {(cell % side + .5f) * .5f - extent, (cell / side + .5f) * .5f - extent};
     }
 
+    bool World::InBounds(RenderPoint p, float margin) const
+    {
+        return std::isfinite(p.x) && std::isfinite(p.y) && std::abs(p.x) <= extent - margin &&
+               std::abs(p.y) <= extent - margin &&
+               (!rectangularMap || Arcana::InsideMap(p, margin));
+    }
+
     bool World::Water(RenderPoint p) const
     {
         float x = (p.x - lakeCenter.x) / 5, y = (p.y - lakeCenter.y) / 4;
@@ -318,7 +387,8 @@ namespace Lena
         for (int i = 0; i < side * side; ++i)
         {
             auto p = Position(i);
-            bool open = std::abs(p.x) < extent - 1 && std::abs(p.y) < extent - 1 && !Water(p);
+            bool open =
+                InBounds(p, 1) && !Water(p) && (!rectangularMap || !Arcana::CastleFootprint(p));
             for (auto h : houses)
             {
                 if (std::abs(p.x - h.x) < 1.5f && std::abs(p.y - h.y) < 1.2f)
@@ -326,14 +396,30 @@ namespace Lena
                     open = false;
                 }
             }
-            for (auto t : trees)
+            walk[i] = open;
+        }
+        // Mark only trunk-adjacent cells; a larger map should not scan every tree per cell.
+        for (auto tree : trees)
+        {
+            const int minX =
+                std::max(0, static_cast<int>(std::floor((tree.x - .45f + extent) * 2)));
+            const int maxX =
+                std::min(side - 1, static_cast<int>(std::floor((tree.x + .45f + extent) * 2)));
+            const int minY =
+                std::max(0, static_cast<int>(std::floor((tree.y - .45f + extent) * 2)));
+            const int maxY =
+                std::min(side - 1, static_cast<int>(std::floor((tree.y + .45f + extent) * 2)));
+            for (int y = minY; y <= maxY; ++y)
             {
-                if (Distance(p, t) < .45f)
+                for (int x = minX; x <= maxX; ++x)
                 {
-                    open = false;
+                    const int cell = y * side + x;
+                    if (Distance(Position(cell), tree) < .45f)
+                    {
+                        walk[cell] = false;
+                    }
                 }
             }
-            walk[i] = open;
         }
         std::vector<unsigned char> connected(side * side);
         std::queue<int> queue;
@@ -1928,7 +2014,7 @@ namespace Lena
 
         std::ofstream out((file + L".tmp").c_str(), std::ios::binary | std::ios::trunc);
         out.imbue(std::locale::classic());
-        out << std::setprecision(17) << (arcana ? "ARCANA_SAVE_3\n" : "LENA_SAVE_1\n");
+        out << std::setprecision(17) << (arcana ? "ARCANA_SAVE_4\n" : "LENA_SAVE_1\n");
         out << minutes << ' ' << tick << ' ' << factSequence << ' ' << economyMinute << ' '
             << prologue << ' ' << investigation << ' ' << prologueStarted << ' ' << waterClue << ' '
             << forestClue << ' ' << escorted << ' ' << hunting << ' ' << corridor << ' '
@@ -2020,8 +2106,8 @@ namespace Lena
         in.seekg(0);
         std::string version;
         in >> version;
-        const bool legacyLayout = arcana && version == "ARCANA_SAVE_2";
-        if (version != (arcana ? "ARCANA_SAVE_3" : "LENA_SAVE_1") && !legacyLayout)
+        const bool legacyLayout = false;
+        if (version != (arcana ? "ARCANA_SAVE_4" : "LENA_SAVE_1"))
         {
             return false;
         }

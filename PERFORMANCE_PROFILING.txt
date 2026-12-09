@@ -459,5 +459,6 @@ ecology.habitats_migrated: 갱신한 서식지 수. 실제 위치/사체/세대�
 ecology.migration_steps: 새 서식지로 향하는 짧은 배회 목적지를 선택한 횟수.
 ecology.wildlife_near_village / ecology.wildlife_deep_forest 및
 ecology.monsters_near_village / ecology.monsters_deep_forest: 모니터 통계 수집 때 갱신하는 현재 생존 수.
-거리 기준은 가장 가까운 마을 중심에서 35 미만 / 55 이상 월드 단위다. 가운데 구역은 JSON의 *_forest로 확인한다.
+거리 기준은 각 마을의 실제 반경 바깥 여유 거리 중 최솟값에서 15 미만 / 35 이상 월드 단위다.
+가운데 구역은 JSON의 *_forest로 확인한다. iss01 통합은 가변 마을 반경과 공통 Roads()를 사용한다.
 기존 lena.pathfind, navigation.expanded_nodes, navigation.search_budget_exhausted와 함께 기존 저장의 이주 비용을 비교한다.
