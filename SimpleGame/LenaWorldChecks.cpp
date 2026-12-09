@@ -6,6 +6,7 @@
 #include "ArcanaWorld.h"
 #include "WorldGeometry.h"
 #include <Windows.h>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -413,6 +414,45 @@ bool Lena::World::ArcanaSelfTest()
         monsterCount += entity.kind == "monster";
     }
     check(monsterCount == 100, "one_hundred_monsters_excludes_wildlife");
+    int wildlifeNear = 0, wildlifeDeep = 0, creaturesAtOuterEdge = 0;
+    std::array<bool, 4> forestQuadrants{};
+    bool forestWandering = true, localWildlifeDrinking = true;
+    for (auto id : world.people)
+    {
+        const auto* p = world.Find(id);
+        if (!p || p->species == Species::Human)
+        {
+            continue;
+        }
+        const auto position = p->Position();
+        const float distance = Arcana::DistanceFromVillage(position);
+        if (!p->beast)
+        {
+            wildlifeNear += distance < 35;
+            wildlifeDeep += distance >= 55;
+            localWildlifeDrinking =
+                localWildlifeDrinking && Distance(world.arcana->DrinkingPoint(*p), position) < 2;
+        }
+        creaturesAtOuterEdge += std::abs(position.x) > 65 || std::abs(position.y) > 65;
+        forestQuadrants[(position.x >= 0 ? 1 : 0) + (position.y >= 0 ? 2 : 0)] = true;
+        for (float phase : {0.f, 1.f, 2.f, 3.f, 4.f, 5.f})
+        {
+            const auto destination = world.arcana->WanderPoint(*p, phase);
+            forestWandering = forestWandering && world.Walkable(destination) &&
+                              Arcana::DistanceFromVillage(destination) >= Arcana::VillageRadius + 1;
+        }
+    }
+    check(wildlifeNear <= 2 && wildlifeDeep > wildlifeNear,
+          "wildlife_density_prefers_deep_forest_over_village_edges");
+    check(creaturesAtOuterEdge > 20 && std::all_of(forestQuadrants.begin(),
+                                                   forestQuadrants.end(),
+                                                   [](bool present)
+                                                   {
+                                                       return present;
+                                                   }),
+          "forest_creatures_cover_outer_map_and_all_quadrants");
+    check(forestWandering, "forest_wander_goals_are_connected_and_outside_villages");
+    check(localWildlifeDrinking, "wildlife_does_not_return_to_village_wells");
     auto slice = world.Capture(false, 0, 16, false);
     check(slice.entities.size() == 16 && slice.settlements.empty(), "bounded_monitor_entity_slice");
     bool safeStart = true;
@@ -641,6 +681,32 @@ bool Lena::World::ArcanaSelfTest()
         check(restored.Load(file) && !restored.Find(housingResident->GetId())->indoors &&
                   restored.Find(resident->GetId())->state.dead,
               "v2_without_housing_extension_remains_readable");
+    }
+    Person* migratingWildlife = nullptr;
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p->species == Species::Deer && !p->state.dead)
+        {
+            migratingWildlife = p;
+            break;
+        }
+    }
+    if (migratingWildlife)
+    {
+        const auto oldHabitat =
+            world.Safe(Distance(migratingWildlife->home, {-25, 12}) < 5 ? RenderPoint{-19, 15}
+                                                                        : RenderPoint{-25, 12});
+        migratingWildlife->SetPosition(oldHabitat);
+        migratingWildlife->state.habitat = oldHabitat;
+        migratingWildlife->state.action = Action::Wander;
+        check(world.Save(file) && restored.Load(file), "restore_old_wildlife_habitat_save");
+        const auto* migrated = restored.Find(migratingWildlife->GetId());
+        check(migrated && !migrated->state.dead &&
+                  Distance(migrated->Position(), oldHabitat) < .001f &&
+                  Distance(migrated->home, oldHabitat) > 1 &&
+                  Distance(migrated->state.habitat, migrated->home) < .001f,
+              "old_wildlife_save_migrates_home_without_teleport_or_resurrection");
     }
     DeleteFileW(file);
     DeleteFileW((std::wstring(file) + L".tmp").c_str());

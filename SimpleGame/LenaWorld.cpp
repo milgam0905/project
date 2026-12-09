@@ -1152,7 +1152,7 @@ namespace Lena
             break;
         }
         case Action::Sleep:
-            if (Distance(p.Position(), p.home) > 1)
+            if ((!arcana || p.species == Species::Human) && Distance(p.Position(), p.home) > 1)
             {
                 approach(p.home);
             }
@@ -1359,7 +1359,9 @@ namespace Lena
                 RenderPoint center =
                     p.species == Species::Deer && corridor ? RenderPoint{18, 17} : p.home;
                 s.destination =
-                    Safe({center.x + std::cos(phase) * 4, center.y + std::sin(phase) * 4});
+                    arcana && p.species != Species::Human
+                        ? arcana->WanderPoint(p, phase)
+                        : Safe({center.x + std::cos(phase) * 4, center.y + std::sin(phase) * 4});
                 s.held = 0;
             }
             approach(s.destination);
@@ -2312,6 +2314,7 @@ namespace Lena
         if (arcana)
         {
             arcana->Restore(std::move(arcanaProgress));
+            arcana->RestoreHabitats();
         }
         messages.clear();
         pulse = 0;

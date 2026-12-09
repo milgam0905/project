@@ -232,7 +232,7 @@ namespace Arcana
         {
             maximum[species.Text(0)] = static_cast<float>(species.Number(1));
         }
-        PrepareMonsterSpawns();
+        PrepareEcology();
         std::map<std::string, RenderPoint> positions = {{"player", world.canal},
                                                         {"serdin_01", {-13, -14}},
                                                         {"bran_01", forge},
@@ -241,7 +241,7 @@ namespace Arcana
                                                         {"ella_01", {3, 4}},
                                                         {"isela_01", Villages()[1].center},
                                                         {"beast_01", monsterSpawns.front()},
-                                                        {"wolf_01", {-25, 10}}};
+                                                        {"wolf_01", wildlifeSpawns.back()}};
         auto add = [&](bp::native::Entity entity, RenderPoint position, Role role, int village)
         {
             Species type = entity.kind == "human"          ? Species::Human
@@ -376,7 +376,7 @@ namespace Arcana
             e.profile = "herbivore";
             e.region = e.homeRegion = "north_forest";
             e.health = maximum.at("deer");
-            add(e, {-25.f + i % 7, 12.f + i / 7}, Role::Resident, -1);
+            add(e, wildlifeSpawns[i], Role::Resident, -1);
         }
         Query traits(database,
                      "SELECT entity_id,trait,value FROM entity_traits ORDER BY entity_id,trait");
@@ -1142,6 +1142,39 @@ namespace Arcana
             FillVillages(snapshot);
             snapshot.metrics["arcana.village_count"] = 5;
             snapshot.metrics["arcana.monster_capacity"] = 100;
+            int wildlifeNear = 0, wildlifeMiddle = 0, wildlifeDeep = 0;
+            int monstersNear = 0, monstersMiddle = 0, monstersDeep = 0;
+            for (auto id : world.people)
+            {
+                const auto* p = world.Find(id);
+                if (!p || p->species == Lena::Species::Human || p->state.dead)
+                {
+                    continue;
+                }
+                const float distance = DistanceFromVillage(p->Position());
+                if (p->beast)
+                {
+                    monstersNear += distance < 35;
+                    monstersMiddle += distance >= 35 && distance < 55;
+                    monstersDeep += distance >= 55;
+                }
+                else
+                {
+                    wildlifeNear += distance < 35;
+                    wildlifeMiddle += distance >= 35 && distance < 55;
+                    wildlifeDeep += distance >= 55;
+                }
+            }
+            snapshot.metrics["ecology.wildlife_near_village"] = wildlifeNear;
+            snapshot.metrics["ecology.wildlife_forest"] = wildlifeMiddle;
+            snapshot.metrics["ecology.wildlife_deep_forest"] = wildlifeDeep;
+            snapshot.metrics["ecology.monsters_near_village"] = monstersNear;
+            snapshot.metrics["ecology.monsters_forest"] = monstersMiddle;
+            snapshot.metrics["ecology.monsters_deep_forest"] = monstersDeep;
+            Profiler::Gauge("ecology.wildlife_near_village", wildlifeNear);
+            Profiler::Gauge("ecology.wildlife_deep_forest", wildlifeDeep);
+            Profiler::Gauge("ecology.monsters_near_village", monstersNear);
+            Profiler::Gauge("ecology.monsters_deep_forest", monstersDeep);
         }
         for (auto& entry : snapshot.entities)
         {

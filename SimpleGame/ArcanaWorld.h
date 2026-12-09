@@ -20,6 +20,7 @@ namespace Arcana
 
     const std::array<Village, 5>& Villages();
     void BuildVillageHouses(Lena::World& world);
+    float DistanceFromVillage(RenderPoint point);
 
     struct Remnant
     {
@@ -80,6 +81,8 @@ namespace Arcana
         int Location(RenderPoint point, float radius = VillageRadius) const;
         Lena::Person* LocalGuard(const Lena::Person& reporter) const;
         RenderPoint DrinkingPoint(const Lena::Person& person) const;
+        RenderPoint WanderPoint(const Lena::Person& person, float phase) const;
+        void RestoreHabitats();
         void Share(Lena::Person& source, Lena::Person& target);
         bool ManageHousing(Lena::Person& person, float dt);
         bool CallResident();
@@ -107,7 +110,8 @@ namespace Arcana
         bool Near(RenderPoint point, float distance = 2.5f) const;
         Lena::Person* Named(const std::string& id) const;
         std::vector<RenderPoint> monsterSpawns;
-        void PrepareMonsterSpawns();
+        std::vector<RenderPoint> wildlifeSpawns;
+        void PrepareEcology();
         void UpdateExpansion(float dt);
         void UpdateEconomy(double seconds);
         void FillVillages(WorldMonitor::Snapshot& snapshot) const;

@@ -78,45 +78,14 @@ namespace Arcana
 
     RenderPoint Module::DrinkingPoint(const Lena::Person& person) const
     {
+        if (person.species != Lena::Species::Human)
+        {
+            // Wildlife forages for moisture locally instead of travelling to a village well.
+            return world.Safe(person.Position());
+        }
         int village = Location(person.Position(), 1e9f);
         const auto center = Villages()[village].center;
         return world.Safe({center.x + 1, center.y - 2});
-    }
-
-    void Module::PrepareMonsterSpawns()
-    {
-        Profiler::Scope scope("arcana.spawn_points_build");
-        for (int branch = 1; branch < 5; ++branch)
-        {
-            auto a = Villages()[0].center;
-            auto b = Villages()[branch].center;
-            float length = Lena::Distance(a, b);
-            RenderPoint normal{-(b.y - a.y) / length, (b.x - a.x) / length};
-            for (int i = 0; i < 36; ++i)
-            {
-                float t = .43f + (i / 2) * .017f;
-                float side = i % 2 == 0 ? -6.f : 6.f;
-                RenderPoint p{a.x + (b.x - a.x) * t + normal.x * side,
-                              a.y + (b.y - a.y) * t + normal.y * side};
-                p = world.Safe(p);
-                bool duplicate = std::any_of(monsterSpawns.begin(),
-                                             monsterSpawns.end(),
-                                             [&](RenderPoint other)
-                                             {
-                                                 return Lena::Distance(p, other) < .6f;
-                                             });
-                if (!duplicate && Location(p, VillageRadius) < 0 &&
-                    Lena::Distance(p, world.canal) > 26 && world.Walkable(p))
-                {
-                    monsterSpawns.push_back(p);
-                }
-            }
-        }
-        if (monsterSpawns.size() < 100)
-        {
-            throw std::runtime_error("ARCANA expansion has insufficient connected monster spawns");
-        }
-        Profiler::Gauge("arcana.monster_spawn_points", static_cast<double>(monsterSpawns.size()));
     }
 
     bool Module::Respawn(Lena::Person& p)
