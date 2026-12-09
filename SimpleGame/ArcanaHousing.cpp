@@ -162,6 +162,10 @@ namespace Arcana
     bool Module::WantsHome(const Lena::Person& p) const
     {
         using namespace Lena;
+        if (Sheltering(p))
+        {
+            return true;
+        }
         if (p.species != Species::Human || p.role == Role::Player || p.household < 0 ||
             p.state.detained || p.state.surrendered || p.state.threatSeconds > 0 ||
             p.outdoorVisitSeconds > 0 || p.key == "serdin_01" ||
@@ -240,6 +244,10 @@ namespace Arcana
             p.SetVisible(false);
             Profiler::Count("housing.entries");
         }
+        if (Sheltering(p))
+        {
+            return true;
+        }
         // Sleep/eat/rest still affect needs indoors. Hidden actors remain active.
         return p.state.action == Lena::Action::Idle || p.state.action == Lena::Action::Wander;
     }
@@ -251,7 +259,8 @@ namespace Arcana
         for (auto id : world.people)
         {
             auto* p = world.Find(id);
-            if (!p || !p->indoors || p->state.dead || p->state.detained || p->state.surrendered)
+            if (!p || !p->indoors || p->state.dead || p->state.detained || p->state.surrendered ||
+                Sheltering(*p))
             {
                 continue;
             }

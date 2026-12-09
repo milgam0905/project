@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 
 bool Lena::World::SelfTest()
 {
@@ -710,6 +711,272 @@ bool Lena::World::ArcanaSelfTest()
     }
     DeleteFileW(file);
     DeleteFileW((std::wstring(file) + L".tmp").c_str());
+    check(ArcanaEventSelfTest(), "village_event_regressions");
     std::cout << "[ArcanaCheck] failures=" << failed << '\n';
+    return failed == 0;
+}
+
+bool Lena::World::ArcanaEventSelfTest()
+{
+    int failed = 0;
+    auto check = [&](bool condition, const char* name)
+    {
+        std::cout << "[ArcanaEventCheck] " << (condition ? "PASS " : "FAIL ") << name << '\n';
+        failed += condition ? 0 : 1;
+    };
+    using Arcana::EventAssignment;
+    using Arcana::EventDuty;
+    // Exercise automatic scheduling as well as the deterministic scenarios below.
+    World scheduled(true);
+    const auto originalCount = scheduled.people.size();
+    auto schedule = scheduled.arcana->State();
+    schedule.events.nextRaid = 600;
+    schedule.events.nextHunt.fill(0);
+    scheduled.arcana->Restore(schedule);
+    for (int village = 0; village < 5; ++village)
+    {
+        scheduled.arcana->Town(village).food = 0;
+    }
+    scheduled.arcana->Update(1);
+    std::set<Actor::Id> reservedPrey;
+    bool uniquePrey = true;
+    for (const auto& pair : scheduled.arcana->State().events.assignments)
+    {
+        if (pair.second.duty == EventDuty::Hunter)
+        {
+            uniquePrey = reservedPrey.insert(pair.second.target).second && uniquePrey;
+        }
+    }
+    check(!reservedPrey.empty() && uniquePrey, "food_shortage_schedules_distinct_wildlife_hunts");
+    schedule = scheduled.arcana->State();
+    schedule.events.nextRaid = 0;
+    schedule.events.nextHunt.fill(600);
+    scheduled.arcana->Restore(schedule);
+    scheduled.arcana->Update(1);
+    int packSize = 0;
+    for (const auto& pair : scheduled.arcana->State().events.assignments)
+    {
+        packSize += pair.second.duty == EventDuty::Raider;
+    }
+    check(scheduled.arcana->State().events.raidVillage >= 0 && packSize >= 6 && packSize <= 10 &&
+              scheduled.people.size() == originalCount,
+          "periodic_raid_recruits_existing_monster_pack");
+    World world(true);
+    std::vector<Person*> beasts;
+    Person* guard = nullptr;
+    Person* prey = nullptr;
+    Person* hunter = nullptr;
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p->beast)
+        {
+            beasts.push_back(p);
+        }
+        if (p->settlement == 0 && p->role == Role::Guard)
+        {
+            guard = p;
+        }
+        if (p->species == Species::Deer)
+        {
+            prey = p;
+        }
+        if (p->settlement == 0 && p->role == Role::Resident && p->key.compare(0, 7, "arcana:") == 0)
+        {
+            hunter = p;
+        }
+    }
+    if (!guard || !prey || !hunter || beasts.size() < 10)
+    {
+        check(false, "event_fixture_actors");
+        return false;
+    }
+    auto state = world.arcana->State();
+    auto& events = state.events;
+    events.raidVillage = 0;
+    events.raidRemaining = 240;
+    events.assemblyRemaining = 0;
+    events.alarm = true;
+    events.rally = world.Safe({10, 3});
+    events.nextHunt.fill(600);
+    for (size_t i = 0; i < 10; ++i)
+    {
+        EventAssignment assignment;
+        assignment.duty = EventDuty::Raider;
+        assignment.generation = beasts[i]->state.generation;
+        events.assignments[beasts[i]->GetId()] = assignment;
+        beasts[i]->SetPosition(world.Safe({10.f + static_cast<float>(i % 3), 3.f}));
+    }
+    world.arcana->Restore(state);
+    world.RebuildIndex();
+    world.arcana->Update(1);
+    const auto& active = world.arcana->State().events;
+    check(active.assignments.count(guard->GetId()) &&
+              active.assignments.at(guard->GetId()).duty == EventDuty::Defender,
+          "alarm_mobilizes_local_guards");
+    Person* sheltered = nullptr;
+    Person* messenger = nullptr;
+    int donor = -1;
+    for (const auto& pair : active.assignments)
+    {
+        if (pair.second.duty == EventDuty::Shelter)
+        {
+            sheltered = world.Find(pair.first);
+        }
+        if (pair.second.duty == EventDuty::Messenger)
+        {
+            messenger = world.Find(pair.first);
+            donor = pair.second.village;
+        }
+    }
+    check(sheltered != nullptr, "alarm_assigns_civilian_shelter");
+    if (sheltered)
+    {
+        sheltered->SetPosition(sheltered->home);
+        world.arcana->Decide(*sheltered);
+        world.Act(*sheltered, .1f);
+        check(sheltered->indoors && !sheltered->IsVisible(), "civilian_hides_inside_own_house");
+        sheltered->state.threatSeconds = 10;
+        sheltered->state.aggressor = beasts.front()->GetId();
+        world.arcana->Decide(*sheltered);
+        world.Act(*sheltered, .1f);
+        check(sheltered->indoors, "alarm_keeps_threatened_resident_indoors");
+    }
+    check(messenger != nullptr && donor >= 0, "outnumbered_defenders_send_messenger");
+    if (messenger)
+    {
+        auto supportCount = [&]()
+        {
+            int count = 0;
+            for (const auto& pair : world.arcana->State().events.assignments)
+            {
+                const auto* p = world.Find(pair.first);
+                count += pair.second.duty == EventDuty::Defender && p->settlement == donor;
+            }
+            return count;
+        };
+        check(supportCount() == 0, "no_reinforcements_before_message_arrival");
+        messenger->SetPosition(Arcana::Villages()[donor].center);
+        auto* recipient = world.arcana->LocalGuard(*messenger);
+        check(recipient != nullptr, "donor_has_local_recipient");
+        if (recipient)
+        {
+            messenger->indoors = false;
+            messenger->SetVisible(true);
+            messenger->SetPosition(recipient->Position());
+            world.arcana->Update(1);
+            check(supportCount() > 0 && supportCount() <= 2,
+                  "physical_message_dispatches_bounded_reinforcements");
+            check(world.arcana->State().events.assignments.at(messenger->GetId()).duty ==
+                      EventDuty::Returning,
+                  "messenger_returns_after_delivery");
+        }
+    }
+    guard->SetPosition(beasts.front()->Position());
+    guard->state.cooldown = 0;
+    world.RebuildIndex();
+    world.arcana->Decide(*guard);
+    auto* combatTarget = world.Find(guard->state.target);
+    check(guard->state.action == Action::Attack && combatTarget && combatTarget->beast,
+          "assembled_defender_engages_monsters");
+    if (combatTarget)
+    {
+        const float before = combatTarget->state.health;
+        world.Act(*guard, .01f);
+        check(combatTarget->state.health < before, "event_combat_applies_real_damage");
+    }
+    wchar_t directory[MAX_PATH]{};
+    wchar_t file[MAX_PATH]{};
+    const DWORD length = GetTempPathW(MAX_PATH, directory);
+    if (length && length < MAX_PATH && GetTempFileNameW(directory, L"evt", 0, file))
+    {
+        check(world.Save(file), "save_active_raid_with_shelter_and_reinforcements");
+        World restored(true);
+        check(restored.Load(file) && restored.arcana->State().events.raidVillage == 0 &&
+                  restored.arcana->State().events.assignments.size() ==
+                      world.arcana->State().events.assignments.size(),
+              "load_full_world_with_active_event");
+        DeleteFileW(file);
+        DeleteFileW((std::wstring(file) + L".tmp").c_str());
+    }
+    else
+    {
+        check(false, "temporary_event_save_path");
+    }
+    // World event serialization is independent of the native action scheduler.
+    std::stringstream snapshot;
+    world.arcana->Write(snapshot);
+    Arcana::Progress loaded;
+    check(world.arcana->Read(snapshot, loaded, world.minutes) && loaded.events.raidVillage == 0 &&
+              loaded.events.assignments.size() == world.arcana->State().events.assignments.size(),
+          "active_event_assignments_round_trip");
+    std::string invalid = snapshot.str();
+    const auto tag = invalid.find("ARCANA_EVENTS_1 0 ");
+    if (tag != std::string::npos)
+    {
+        invalid.replace(tag, std::string("ARCANA_EVENTS_1 0 ").size(), "ARCANA_EVENTS_1 9 ");
+        std::stringstream corrupt(invalid);
+        Arcana::Progress rejected;
+        check(!world.arcana->Read(corrupt, rejected, world.minutes),
+              "invalid_event_village_rejected");
+    }
+    std::string legacy = snapshot.str();
+    legacy.replace(legacy.find("ARCANA_PROGRESS_3"),
+                   std::string("ARCANA_PROGRESS_3").size(),
+                   "ARCANA_PROGRESS_2");
+    const auto extension = legacy.find("ARCANA_EVENTS_1");
+    legacy.erase(extension);
+    std::stringstream oldSave(legacy);
+    Arcana::Progress migrated;
+    check(world.arcana->Read(oldSave, migrated, world.minutes) &&
+              migrated.events.raidVillage == -1 && migrated.events.assignments.empty(),
+          "pre_event_progress_remains_readable");
+    ++beasts.front()->state.generation;
+    world.arcana->Update(1);
+    check(!world.arcana->State().events.assignments.count(beasts.front()->GetId()),
+          "replacement_generation_does_not_inherit_raid_duty");
+    for (size_t i = 0; i < 10; ++i)
+    {
+        beasts[i]->state.dead = true;
+        beasts[i]->state.health = 0;
+    }
+    world.arcana->Update(1);
+    check(world.arcana->State().events.raidVillage == -1 && !world.arcana->State().events.alarm,
+          "defeated_pack_ends_alarm");
+    // Clear remaining duties to isolate hunting, and suppress random event scheduling.
+    state = world.arcana->State();
+    state.events.assignments.clear();
+    state.events.nextRaid = 600;
+    state.events.nextHunt.fill(600);
+    EventAssignment hunt;
+    hunt.duty = EventDuty::Hunter;
+    hunt.target = prey->GetId();
+    hunt.targetGeneration = prey->state.generation;
+    hunt.generation = hunter->state.generation;
+    state.events.assignments[hunter->GetId()] = hunt;
+    world.arcana->Restore(state);
+    hunter->state.threatSeconds = 0;
+    hunter->indoors = false;
+    hunter->SetVisible(true);
+    hunter->SetPosition(world.Safe({24, 4}));
+    prey->SetPosition(hunter->Position());
+    prey->state.health = 14;
+    prey->state.dead = false;
+    world.arcana->Decide(*hunter);
+    world.Act(*hunter, .01f);
+    check(prey->state.dead && prey->state.corpseFood == 24, "npc_hunt_kills_real_wildlife");
+    const float foodBefore = hunter->state.food;
+    const double stockBefore = world.town.food;
+    world.arcana->Update(1);
+    check(prey->state.corpseFood == 12 && hunter->state.food == foodBefore + 12 &&
+              world.town.food == stockBefore,
+          "harvest_transfers_finite_carcass_food_without_remote_delivery");
+    hunter->SetPosition(Arcana::Villages()[0].center);
+    world.arcana->Update(1);
+    check(hunter->state.food == foodBefore && world.town.food == stockBefore + 12 &&
+              !world.arcana->State().events.assignments.count(hunter->GetId()),
+          "hunter_delivers_food_only_on_physical_return");
+    world.arcana->Update(1);
+    check(world.town.food == stockBefore + 12, "completed_hunt_cannot_duplicate_food");
     return failed == 0;
 }
