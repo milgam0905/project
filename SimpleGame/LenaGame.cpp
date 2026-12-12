@@ -10,11 +10,27 @@
 #include <cmath>
 #include <cctype>
 #include <iterator>
+#include <chrono>
 
 namespace
 {
     using Point = RenderPoint;
     using Color = RenderColor;
+
+    const wchar_t* const ControlGuide[] = {
+        L"W A S D    이동",
+        L"Space / 좌클릭    파란 마법 구체 발사",
+        L"NPC 우클릭    공격 대상 지정 / 빈 땅 우클릭    지정 해제",
+        L"E    대화 · 조사 · 유품 획득 · 잔류 마력 흡수",
+        L"F    화염 마법 / Q    대장간에서 휴식 / V    보유 식량 먹기",
+        L"J    진행 중인 퀘스트 / H    일시정지 · 조작 안내",
+        L"K    저장 / L    불러오기 / R    새 게임"};
+
+    const wchar_t* const OpeningStory[] = {
+        L"북부 숲, 마을에서 조금 떨어진 재가 된 집.",
+        L"불탄 집에 남은 유품을 살펴보고 세르딘과 브란을 만나세요.",
+        L"마법 적성은 혈통으로, 효율은 자연의 이해로.",
+        L"평민도 지식을 전할 수 있습니다."};
 
     Color C(float r, float g, float b, float a = 1)
     {
@@ -33,11 +49,9 @@ namespace
         RenderQueue::End();
     }
 
-    std::wstring SavePath(bool arcanaMode, bool legacyArcana = false)
+    std::wstring SavePath(bool arcanaMode)
     {
-        const std::wstring name =
-            arcanaMode ? (legacyArcana ? L"arcana-save-v2.txt" : L"arcana-save-v3.txt")
-                       : L"lena-save-v1.txt";
+        const std::wstring name = arcanaMode ? L"arcana-save-v4.txt" : L"lena-save-v1.txt";
         wchar_t root[MAX_PATH];
         DWORD count = GetEnvironmentVariableW(L"LOCALAPPDATA", root, MAX_PATH);
         if (!count || count >= MAX_PATH)
@@ -58,6 +72,14 @@ struct LenaGame::Impl
     ResourceSprites resources;
     bool keys[256]{};
     bool help = true, quit = false;
+    enum class OpeningPage
+    {
+        Controls,
+        Story,
+        Complete
+    };
+    OpeningPage openingPage = OpeningPage::Controls;
+    bool questOpen = false;
     float time = 0;
     Point camera = WorldGeometry::Project(world.canal);
     GLuint grass = 0, dirt = 0, stone = 0;
@@ -70,18 +92,18 @@ struct LenaGame::Impl
         Color color;
     };
 
-    struct MapVertex
-    {
-        Point position;
-        Color color;
-    };
-
     std::vector<GroundPatch> groundPatches;
-    std::vector<MapVertex> minimapVertices;
+    RenderQueue::StaticMesh minimapMesh;
     std::wstring savePath;
     WorldMonitor::Snapshot monitorSnapshot;
     size_t monitorCursor = 0;
     bool monitorReady = false;
+    std::chrono::steady_clock::time_point monitorStarted;
+
+    bool Paused() const
+    {
+        return help || questOpen || world.gameOver;
+    }
 
     void PrepareMonitor()
     {
@@ -90,19 +112,40 @@ struct LenaGame::Impl
             return;
         }
         Profiler::Scope scope("monitor.capture_slice");
-        auto part = world.Capture(help, monitorCursor, 16, false);
-        for (auto& entity : part.entities)
-        {
-            monitorSnapshot.entities.push_back(std::move(entity));
-        }
-        monitorCursor += 16;
+        const auto start = std::chrono::steady_clock::now();
+        // Aggregate statistics on a separate frame from the final entity slice.
         if (monitorCursor >= world.people.size())
         {
-            auto summary = world.Capture(help, world.people.size(), 0, true);
+            Profiler::Scope statisticsScope("monitor.capture_statistics");
+            auto summary = world.Capture(Paused(), world.people.size(), 0, true);
             summary.entities = std::move(monitorSnapshot.entities);
             monitorSnapshot = std::move(summary);
             monitorReady = true;
+            Profiler::Gauge(
+                "monitor.snapshot_collection_wall_ms",
+                std::chrono::duration<double, std::milli>(start - monitorStarted).count());
+            return;
         }
+        if (!monitorCursor)
+        {
+            monitorStarted = start;
+            monitorSnapshot.entities.reserve(world.people.size());
+        }
+        int captured = 0;
+        // Debug builds allocate many map entries per NPC. Bound both work and elapsed time;
+        // never hand a partial population snapshot to the receiver.
+        do
+        {
+            auto part = world.Capture(Paused(), monitorCursor++, 1, false);
+            for (auto& entity : part.entities)
+            {
+                monitorSnapshot.entities.push_back(std::move(entity));
+            }
+            ++captured;
+        } while (monitorCursor < world.people.size() && captured < 4 &&
+                 std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2));
+        Profiler::Count("monitor.entities_captured", captured);
+        Profiler::Gauge("monitor.capture_slice_budget_ms", 2);
     }
 
     explicit Impl(bool arcanaMode)
@@ -148,6 +191,11 @@ struct LenaGame::Impl
         int variant = 0;
         for (auto position : world.houses)
         {
+            if (world.arcana && variant == 0)
+            {
+                ++variant;
+                continue;
+            }
             auto& house = world.scene.Spawn(world.scene.Root(), "LenaHouse");
             house.SetPosition(position);
             const int household = variant;
@@ -192,12 +240,13 @@ struct LenaGame::Impl
             auto& tree = world.scene.Spawn(world.scene.Root(), "LenaTree");
             tree.SetPosition(position);
             const int palette = variant++ % 3;
-            tree.onDraw = [this, palette](const Actor& actor, const SceneView& view)
+            const float scale = 27.f + (variant % 5) * 1.7f;
+            tree.onDraw = [this, palette, scale](const Actor& actor, const SceneView& view)
             {
                 if (world.arcana)
                 {
                     const char* models[] = {"pine_tall", "oak_mature", "spruce_young"};
-                    resources.Draw(models[palette], view.Screen(actor), 30.f);
+                    resources.Draw(models[palette], view.Screen(actor), scale);
                 }
                 else
                 {
@@ -223,31 +272,19 @@ struct LenaGame::Impl
         }
         if (world.arcana)
         {
-            auto& ruin = world.scene.Spawn(world.scene.Root(), "ArcanaBurnedHouse");
-            ruin.SetPosition(world.canal);
-            ruin.onDraw = [this](const Actor& actor, const SceneView& view)
-            {
-                auto p = view.Screen(actor);
-                resources.Draw("foundation_2x2", p, 44.f, 1.f, true);
-                for (int i = 0; i < 5; ++i)
-                {
-                    resources.Draw("post_2p5m", {p.x - 58 + i * 27.f, p.y - 8}, 23.f, 1.f, true);
-                }
-                if (world.arcana->State().step < 2)
-                {
-                    resources.Draw("chest_rigged", {p.x + 18, p.y - 10}, 27.f);
-                }
-            };
+            BuildCastle();
+            BuildBurnedHouse();
             PlaceResources();
             Landmark(world.canal, L"북부 숲 / 재가 된 집 [E]", true);
-            Landmark(world.arcana->forge, L"벨하임 / 브란의 대장간 [E·F]", true);
+            Landmark(world.arcana->forge, L"북부 숲 마을 / 브란의 대장간 [E·F]", true);
             Landmark(world.arcana->outpost, L"기사단 초소 / 은빛 문장 [E]", false);
-            Landmark(world.arcana->territory, L"흑아 멧돼지의 영역", false);
-            for (const auto& village : Arcana::Villages())
+            for (int v = 0; v < 5; ++v)
             {
-                Landmark(village.center, village.name, false);
-                Landmark({village.center.x + 1, village.center.y - 2}, L"우물 / E 음수", false);
+                const auto center = Arcana::Market(v);
+                Landmark(center, Arcana::Villages()[v].name, false);
+                Landmark({center.x + 1, center.y - 2}, L"우물 / E 음수", false);
             }
+            Landmark({0, 6}, L"벨하임 영주의 성", false);
             auto& effect = world.scene.Spawn(world.scene.Root(), "ArcanaFireSpell");
             effect.layer = ActorLayer::Effect;
             effect.cull = false;
@@ -276,6 +313,33 @@ struct LenaGame::Impl
         {
             Hud();
         };
+        if (world.arcana)
+        {
+            // Rasterize the opening UI during loading, before the interactive frame clock starts.
+            text.Precache(L"0123456789 HP Enter Esc / [] : · — "
+                          L"아르카나 ARCANA 재가 된 집 마력 흰색 나 파랑 물 갈색 건물 "
+                          L"조작 안내 일시정지 이야기로 시작 계속하기 진행 중인 퀘스트 닫기 "
+                          L"현재 진행 중인 퀘스트가 없습니다. "
+                          L"첫 장을 완료했습니다. 숲과 벨하임을 자유롭게 탐험하세요. "
+                          L"죽음 저장한 세계로 돌아가거나 새로 시작하세요. 불러오기 새 게임");
+            for (auto row : ControlGuide)
+            {
+                text.Precache(row);
+            }
+            for (auto row : OpeningStory)
+            {
+                text.Precache(row);
+            }
+            text.Precache(world.arcana->Objective());
+            for (const auto& village : Arcana::Villages())
+            {
+                text.Precache(village.name);
+            }
+            for (auto id : world.people)
+            {
+                text.Precache(world.Find(id)->displayName);
+            }
+        }
     }
 
     ~Impl()
@@ -300,12 +364,180 @@ struct LenaGame::Impl
         };
     }
 
+    void BuildCastle()
+    {
+        Profiler::Scope scope("arcana.castle_build");
+        auto masonry = [&](Point center, Point halfSize, float height, bool keep)
+        {
+            auto& part = world.scene.Spawn(world.scene.Root(), "ArcanaCastleMasonry");
+            part.SetPosition(center);
+            part.onDraw = [halfSize, height, keep](const Actor& actor, const SceneView& view)
+            {
+                Profiler::Scope drawScope("arcana.castle_submit");
+                const auto center = actor.Position();
+                auto block = [&](Point c, Point half, float base, float top)
+                {
+                    const Point a{c.x - half.x, c.y - half.y};
+                    const Point b{c.x + half.x, c.y - half.y};
+                    const Point d{c.x - half.x, c.y + half.y};
+                    const Point e{c.x + half.x, c.y + half.y};
+                    auto face = [&](Point p, Point q, float low, float high, Color color)
+                    {
+                        RenderQueue::Color(color.r, color.g, color.b, color.a);
+                        for (auto vertex : {view.Screen(p, low),
+                                            view.Screen(q, low),
+                                            view.Screen(q, high),
+                                            view.Screen(p, high)})
+                        {
+                            RenderQueue::Vertex(vertex.x, vertex.y);
+                        }
+                    };
+                    RenderQueue::EnableTexture(false);
+                    RenderQueue::Begin(GL_QUADS);
+                    face(b, e, base, top, C(.28f, .31f, .34f));
+                    face(e, d, base, top, C(.43f, .46f, .47f));
+                    RenderQueue::Color(.56f, .57f, .54f, 1);
+                    for (auto p : {a, b, e, d})
+                    {
+                        const auto vertex = view.Screen(p, top);
+                        RenderQueue::Vertex(vertex.x, vertex.y);
+                    }
+                    RenderQueue::End();
+                    // Horizontal stone courses give the walls scale without new textures.
+                    RenderQueue::Color(.19f, .22f, .24f, .55f);
+                    RenderQueue::Begin(GL_LINES);
+                    for (float z = base + 16; z < top; z += 16)
+                    {
+                        for (auto p : {b, e, e, d})
+                        {
+                            const auto vertex = view.Screen(p, z);
+                            RenderQueue::Vertex(vertex.x, vertex.y);
+                        }
+                    }
+                    RenderQueue::End();
+                };
+                block(center, halfSize, 0, height);
+                for (float x = -halfSize.x; x <= halfSize.x + .01f; x += .8f)
+                {
+                    block({center.x + x, center.y - halfSize.y}, {.23f, .23f}, height, height + 12);
+                    block({center.x + x, center.y + halfSize.y}, {.23f, .23f}, height, height + 12);
+                }
+                for (float y = -halfSize.y + .8f; y < halfSize.y; y += .8f)
+                {
+                    block({center.x - halfSize.x, center.y + y}, {.23f, .23f}, height, height + 12);
+                    block({center.x + halfSize.x, center.y + y}, {.23f, .23f}, height, height + 12);
+                }
+                if (keep)
+                {
+                    const auto flag = view.Screen(center, height + 60);
+                    Box(flag.x - 1, flag.y, 3, 60, C(.3f, .25f, .18f));
+                    Box(flag.x + 2, flag.y + 2, 30, 20, C(.42f, .07f, .12f));
+                    Box(flag.x + 13, flag.y + 6, 6, 11, C(.86f, .68f, .3f));
+                }
+            };
+        };
+        masonry({0, -1.4f}, {2.2f, 2.1f}, 170, true);
+        masonry({-4.6f, 0}, {.3f, 4.3f}, 62, false);
+        masonry({4.6f, 0}, {.3f, 4.3f}, 62, false);
+        masonry({0, -4.6f}, {4.3f, .3f}, 62, false);
+        masonry({-3, 4.6f}, {1.5f, .3f}, 62, false);
+        masonry({3, 4.6f}, {1.5f, .3f}, 62, false);
+        for (float x : {-3.9f, 3.9f})
+        {
+            for (float y : {-3.9f, 3.9f})
+            {
+                masonry({x, y}, {.95f, .95f}, 104, true);
+            }
+        }
+    }
+
+    void BuildBurnedHouse()
+    {
+        Profiler::Scope scope("arcana.burned_house_build");
+        const Point origin = world.canal;
+        auto& ground = world.scene.Spawn(world.scene.Root(), "ArcanaBurnedGround");
+        ground.SetPosition(origin);
+        ground.layer = ActorLayer::Terrain;
+        // Terrain is sorted by depth too: draw the scar after the base terrain.
+        ground.depthBias = 10000.f;
+        ground.onDraw = [this](const Actor& actor, const SceneView& view)
+        {
+            Profiler::Scope drawScope("arcana.burned_ground_submit");
+            const auto origin = actor.Position();
+            auto ash = [&](Point center, float radiusX, float radiusY, Color color, int seed)
+            {
+                RenderQueue::EnableTexture(false);
+                RenderQueue::Color(color.r, color.g, color.b, color.a);
+                RenderQueue::Begin(GL_TRIANGLE_FAN);
+                auto p = view.Screen(center);
+                RenderQueue::Vertex(p.x, p.y);
+                for (int i = 0; i <= 20; ++i)
+                {
+                    const float angle = (i % 20) * WorldGeometry::Pi / 10;
+                    const float edge = 1.f + .14f * std::sin(angle * 5 + seed);
+                    p = view.Screen(Point{center.x + std::cos(angle) * radiusX * edge,
+                                          center.y + std::sin(angle) * radiusY * edge});
+                    RenderQueue::Vertex(p.x, p.y);
+                }
+                RenderQueue::End();
+            };
+            ash(origin, 3.7f, 2.9f, C(.12f, .105f, .09f, .65f), 1);
+            ash(origin, 2.8f, 2.2f, C(.065f, .062f, .057f, .86f), 3);
+            resources.Draw("foundation_2x2", view.Screen(origin), 44.f, 1.f, true);
+            for (int i = 0; i < 45; ++i)
+            {
+                const float angle = i * 2.39996f;
+                const float radius = .5f + std::sqrt(i / 44.f) * 2.8f;
+                Point p{origin.x + std::cos(angle) * radius,
+                        origin.y + std::sin(angle) * radius * .75f};
+                const float size = .08f + (i % 4) * .035f;
+                ash(p, size * 1.8f, size, C(.43f, .42f, .38f, .55f), i);
+            }
+        };
+
+        // Each upright or fallen piece has its own world foot for Actor depth sorting.
+        auto timber = [&](const char* model, Point offset, float scale)
+        {
+            auto& actor = world.scene.Spawn(world.scene.Root(), "ArcanaCharredTimber");
+            actor.SetPosition({origin.x + offset.x, origin.y + offset.y});
+            const std::string sprite = model;
+            actor.onDraw = [this, sprite, scale](const Actor& object, const SceneView& view)
+            {
+                resources.Draw(sprite, view.Screen(object), scale, 1.f, true);
+            };
+        };
+        timber("wall_window_2m", {-1.45f, -1.1f}, 33.f);
+        timber("post_2p5m", {-1.6f, -1.2f}, 34.f);
+        timber("post_2p5m", {.2f, -1.2f}, 26.f);
+        timber("post_2p5m", {1.6f, -1.f}, 19.f);
+        timber("beam_2m", {-1.5f, -1.25f}, 34.f);
+        timber("stump", {-3.3f, .6f}, 32.f);
+        timber("stump", {2.8f, -1.7f}, 24.f);
+        for (int i = 0; i < 13; ++i)
+        {
+            const float angle = i * 2.39996f;
+            const float radius = 1.4f + (i % 4) * .45f;
+            timber(i % 3 == 0 ? "rock_03" : "beam_2m",
+                   {std::cos(angle) * radius, std::sin(angle) * radius * .7f},
+                   12.f + (i % 4) * 4.f);
+        }
+        auto& keepsake = world.scene.Spawn(world.scene.Root(), "ArcanaOpeningKeepsake");
+        keepsake.SetPosition({origin.x + .5f, origin.y + .4f});
+        keepsake.onDraw = [this](const Actor& actor, const SceneView& view)
+        {
+            if (world.arcana->State().step < 2)
+            {
+                resources.Draw("chest_rigged", view.Screen(actor), 27.f);
+            }
+        };
+    }
+
     void PlaceResources()
     {
         Profiler::Scope scope("resource.place_props");
-        for (const auto& village : Arcana::Villages())
+        for (int v = 0; v < 5; ++v)
         {
-            const auto c = village.center;
+            const auto c = Arcana::Market(v);
             // The well occupies the existing drinking interaction, not a new random marker.
             Prop("well", {c.x + 1, c.y - 2}, 35.f);
             Prop("table", {c.x + 3.2f, c.y + 2.2f}, 34.f);
@@ -389,6 +621,41 @@ struct LenaGame::Impl
             groundPatches.push_back({{a, b, c, d}, texture, color});
         };
         float extent = world.extent;
+        if (world.arcana)
+        {
+            const auto corners = Arcana::MapCorners();
+            ground(corners[0], corners[1], corners[2], corners[3], grass, C(.52f, .59f, .49f));
+            for (const auto& road : Arcana::Roads())
+            {
+                const float length = std::max(.01f, Lena::Distance(road.start, road.end));
+                const Point normal{-(road.end.y - road.start.y) / length * 1.1f,
+                                   (road.end.x - road.start.x) / length * 1.1f};
+                ground({road.start.x + normal.x, road.start.y + normal.y},
+                       {road.end.x + normal.x, road.end.y + normal.y},
+                       {road.end.x - normal.x, road.end.y - normal.y},
+                       {road.start.x - normal.x, road.start.y - normal.y},
+                       dirt,
+                       C(.62f, .60f, .51f));
+            }
+            for (int v = 0; v < 5; ++v)
+            {
+                const auto center = Arcana::Market(v);
+                const float size = v == 0 ? 4.5f : 2.5f;
+                ground({center.x - size, center.y - size},
+                       {center.x + size, center.y - size},
+                       {center.x + size, center.y + size},
+                       {center.x - size, center.y + size},
+                       stone,
+                       C(.63f, .59f, .48f));
+            }
+            ground({-5.5f, -5.5f},
+                   {5.5f, -5.5f},
+                   {5.5f, 5.5f},
+                   {-5.5f, 5.5f},
+                   stone,
+                   C(.46f, .47f, .44f));
+            return;
+        }
         ground({-extent, -extent},
                {extent, -extent},
                {extent, extent},
@@ -460,18 +727,23 @@ struct LenaGame::Impl
     Point MapPoint(Point worldPosition) const
     {
         auto projected = WorldGeometry::Project(worldPosition);
-        const float scale = 246.f / (world.extent * 168.f);
-        return {1125 + projected.x * scale, 135 + projected.y * scale};
+        const float scale =
+            world.arcana ? 172.f / (Arcana::MapHalfPixels * 2) : 246.f / (world.extent * 168.f);
+        return {1125 + projected.x * scale, 126 + projected.y * scale};
     }
 
     void BuildMinimap()
     {
         Profiler::Scope scope("arcana.minimap_build");
+        std::vector<RenderQueue::VertexData> vertices;
+        std::vector<GLuint> indices;
         auto triangle = [&](Point a, Point b, Point c, Color color)
         {
             for (auto p : {a, b, c})
             {
-                minimapVertices.push_back({MapPoint(p), color});
+                const auto point = MapPoint(p);
+                indices.push_back(static_cast<GLuint>(vertices.size()));
+                vertices.push_back({point.x, point.y, 0, 0, color.r, color.g, color.b, color.a});
             }
         };
         auto quad = [&](Point a, Point b, Point c, Point d, Color color)
@@ -508,25 +780,19 @@ struct LenaGame::Impl
                  {p.x - 1.5f, p.y + 1.2f},
                  C(.74f, .50f, .26f));
         }
+        minimapMesh.Upload(vertices, indices);
         Profiler::Count("arcana.minimap_builds");
         Profiler::Gauge("arcana.minimap_cache_bytes",
-                        static_cast<double>(minimapVertices.size() * sizeof(MapVertex)));
+                        static_cast<double>(vertices.size() * sizeof(RenderQueue::VertexData) +
+                                            indices.size() * sizeof(GLuint)));
     }
 
     void DrawMinimap()
     {
         Profiler::Scope scope("arcana.minimap_submit");
         Box(990, 16, 270, 220, C(.025f, .04f, .05f, .94f));
-        text.Draw(1006, 26, L"지형도 · 화면과 같은 방향", C(.88f, .74f, .46f), .7f);
         RenderQueue::EnableTexture(false);
-        RenderQueue::Begin(GL_TRIANGLES);
-        for (const auto& vertex : minimapVertices)
-        {
-            const auto& color = vertex.color;
-            RenderQueue::Color(color.r, color.g, color.b, color.a);
-            RenderQueue::Vertex(vertex.position.x, vertex.position.y);
-        }
-        RenderQueue::End();
+        minimapMesh.Draw();
         auto mark = [&](Point position, Color color, float size)
         {
             auto p = MapPoint(position);
@@ -546,7 +812,7 @@ struct LenaGame::Impl
         mark(world.arcana->outpost, C(.7f, .8f, 1), 5);
         for (const auto& village : Arcana::Villages())
         {
-            mark(village.center, C(1, .8f, .3f), 4);
+            mark(village.center, C(1, .8f, .3f), village.id == "belheim" ? 7.f : 4.f);
             auto p = MapPoint(village.center);
             text.Draw(p.x + 3, p.y - 13, village.name.substr(0, 5), C(1, .92f, .7f), .45f);
         }
@@ -813,70 +1079,110 @@ struct LenaGame::Impl
         }
     }
 
+    void ArcanaControls()
+    {
+        const Color ink = C(.85f, .87f, .82f), gold = C(.88f, .74f, .46f);
+        text.Draw(198,
+                  170,
+                  openingPage == OpeningPage::Controls ? L"조작 안내" : L"일시정지 · 조작 안내",
+                  gold,
+                  1.1f);
+        for (size_t row = 0; row < std::size(ControlGuide); ++row)
+        {
+            text.Draw(198, 236 + static_cast<float>(row) * 44, ControlGuide[row], ink, .8f);
+        }
+        text.Draw(198,
+                  598,
+                  openingPage == OpeningPage::Controls ? L"[Enter / H] 이야기로"
+                                                       : L"[Enter / H / Esc] 계속하기",
+                  gold,
+                  .95f);
+    }
+
+    void ArcanaStory()
+    {
+        const Color ink = C(.85f, .87f, .82f), gold = C(.88f, .74f, .46f);
+        text.Draw(198, 170, L"아르카나 : ARCANA — 재가 된 집", gold, 1.1f);
+        text.Draw(198, 255, OpeningStory[0], ink, .86f);
+        text.Draw(198, 310, OpeningStory[1], ink, .8f);
+        text.Draw(198, 380, OpeningStory[2], ink, .8f);
+        text.Draw(198, 424, OpeningStory[3], ink, .8f);
+        text.Draw(198, 598, L"[Enter / H] 시작", gold, .95f);
+    }
+
+    void ArcanaQuest()
+    {
+        Profiler::Scope scope("ui.quest_window");
+        const Color ink = C(.85f, .87f, .82f), gold = C(.88f, .74f, .46f);
+        text.Draw(198, 170, L"진행 중인 퀘스트", gold, 1.1f);
+        if (world.arcana->State().step >= 7)
+        {
+            text.Draw(198, 255, L"현재 진행 중인 퀘스트가 없습니다.", ink, .85f);
+            text.Draw(
+                198, 310, L"첫 장을 완료했습니다. 숲과 벨하임을 자유롭게 탐험하세요.", ink, .8f);
+        }
+        else
+        {
+            const auto objective = world.arcana->Objective();
+            size_t start = 0;
+            float y = 255;
+            while (start < objective.size())
+            {
+                const size_t newline = objective.find(L'\n', start);
+                const size_t end = std::min(std::min(start + 44, objective.size()), newline);
+                text.Draw(198, y, objective.substr(start, end - start), ink, .85f);
+                start = end + (end == newline ? 1 : 0);
+                y += 36;
+            }
+        }
+        text.Draw(198, 598, L"[J / Esc] 닫기", gold, .95f);
+    }
+
     void ArcanaHud()
     {
         Profiler::Scope scope("arcana.hud");
         const Color ink = C(.85f, .87f, .82f), gold = C(.88f, .74f, .46f);
-        Box(18, 16, 954, 152, C(.025f, .04f, .05f, .94f));
-        text.Draw(34, 24, L"아르카나 : ARCANA · 다섯 마을과 숲길", gold, 1.15f);
-        text.Draw(34, 66, world.arcana->Objective(), ink, .83f);
+        Box(18, 16, 300, 44, C(.025f, .04f, .05f, .94f));
         const auto& state = world.Player().state;
         text.Draw(34,
-                  108,
+                  26,
                   L"HP " + std::to_wstring(static_cast<int>(state.health)) + L"   마력 " +
                       std::to_wstring(static_cast<int>(state.manaCurrent)) + L" / " +
-                      std::to_wstring(static_cast<int>(state.manaMax)) + L"   벨하임 주민 " +
-                      std::to_wstring(world.Population(Lena::Species::Human)),
+                      std::to_wstring(static_cast<int>(state.manaMax)),
                   ink,
                   .72f);
-        text.Draw(
-            34, 138, L"WASD 이동 · E 조사/흡수 · F 화염 · SPACE 공격 · Q 대장간 휴식", ink, .72f);
         DrawMinimap();
         DrawNotifications();
-        if (help || world.gameOver)
+        if (!Paused())
         {
-            Box(170, 180, 930, 345, C(.02f, .03f, .04f, .99f));
-            text.Draw(198,
-                      202,
-                      world.gameOver ? L"죽음 — 저장한 세계로 돌아가거나 새로 시작하세요"
-                                     : L"아르카나 : ARCANA — 재가 된 집",
-                      gold,
-                      1.1f);
-            text.Draw(198,
-                      255,
-                      L"부모의 유품을 챙겨 세르딘을 만나고, 벨하임에서 불꽃의 원리를 배우세요.",
-                      ink,
-                      .78f);
-            text.Draw(
-                198,
-                298,
-                L"마법 적성은 혈통으로, 효율은 자연의 이해로. 평민도 지식을 전할 수 있습니다.",
-                ink,
-                .76f);
-            text.Draw(198,
-                      341,
-                      L"공격: Space/좌클릭 · NPC 우클릭: 대상 지정 · 빈 땅 우클릭: 지정 해제",
-                      ink,
-                      .76f);
-            text.Draw(198,
-                      384,
-                      L"마수 흡수: 직접 전투 기여 후 사망 지점에서 E (세계 시간 60초 이내).",
-                      ink,
-                      .78f);
-            text.Draw(198,
-                      427,
-                      L"K 저장 · L 불러오기 · H 일시정지 · R 새 게임 (arcana-save-v3.txt)",
-                      ink,
-                      .7f);
-            text.Draw(
-                198, 475, world.gameOver ? L"[L] 불러오기   [R] 새 게임" : L"[H] 시작", gold, .95f);
+            return;
+        }
+        Box(0, 0, 1280, 800, C(0, 0, 0, .4f));
+        Box(170, 145, 940, 510, C(.02f, .03f, .04f, .99f));
+        if (world.gameOver)
+        {
+            text.Draw(198, 170, L"죽음", gold, 1.1f);
+            text.Draw(198, 255, L"저장한 세계로 돌아가거나 새로 시작하세요.", ink, .85f);
+            text.Draw(198, 598, L"[L] 불러오기   [R] 새 게임", gold, .95f);
+        }
+        else if (questOpen)
+        {
+            ArcanaQuest();
+        }
+        else if (openingPage == OpeningPage::Story)
+        {
+            ArcanaStory();
+        }
+        else
+        {
+            ArcanaControls();
         }
     }
 
     void Update(float dt)
     {
         time += dt;
-        if (help || world.gameOver)
+        if (Paused())
         {
             return;
         }
@@ -941,7 +1247,7 @@ void LenaGame::ClearKeys()
 
 void LenaGame::RightClick(float x, float y)
 {
-    if (!m->world.arcana || m->help || m->world.gameOver || y < 60 || (x >= 990 && y <= 238))
+    if (!m->world.arcana || m->Paused() || y < 60 || (x >= 990 && y <= 238))
     {
         return;
     }
@@ -996,12 +1302,47 @@ void LenaGame::KeyDown(unsigned char key)
     key = static_cast<unsigned char>(std::tolower(key));
     if (key == 27)
     {
+        if (m->world.arcana && !m->world.gameOver &&
+            (m->questOpen || (m->help && m->openingPage == Impl::OpeningPage::Complete)))
+        {
+            m->questOpen = false;
+            m->help = false;
+            ClearKeys();
+            return;
+        }
         m->quit = true;
         return;
     }
-    if (key == 'h')
+    if (key == 'j' && m->world.arcana)
     {
-        m->help = !m->help;
+        if (!m->world.gameOver && m->openingPage == Impl::OpeningPage::Complete)
+        {
+            m->questOpen = !m->questOpen;
+            m->help = false;
+            ClearKeys();
+        }
+        return;
+    }
+    if (key == 'h' || (key == 13 && m->world.arcana && m->help))
+    {
+        if (m->world.arcana && m->world.gameOver)
+        {
+            return;
+        }
+        if (m->world.arcana && m->openingPage == Impl::OpeningPage::Controls)
+        {
+            m->openingPage = Impl::OpeningPage::Story;
+        }
+        else if (m->world.arcana && m->openingPage == Impl::OpeningPage::Story)
+        {
+            m->openingPage = Impl::OpeningPage::Complete;
+            m->help = false;
+        }
+        else
+        {
+            m->help = !m->help;
+            m->questOpen = false;
+        }
         ClearKeys();
         return;
     }
@@ -1019,31 +1360,23 @@ void LenaGame::KeyDown(unsigned char key)
     }
     if (key == 'l')
     {
-        std::wstring loadPath = m->savePath;
-        const DWORD attributes = GetFileAttributesW(loadPath.c_str());
-        const DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
-        const bool legacy = m->world.arcana && attributes == INVALID_FILE_ATTRIBUTES &&
-                            (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND);
-        if (legacy)
-        {
-            loadPath = SavePath(true, true);
-        }
-        bool ok = m->world.Load(loadPath);
+        const bool ok = m->world.Load(m->savePath);
         if (!ok)
         {
             m->world.Log(L"불러오기 실패: 파일 없음 또는 규격 오류. 현재 세계는 보존됩니다.");
         }
         else
         {
-            if (legacy)
-            {
-                m->world.Log(
-                    L"이전 저장을 확장 마을에 맞춰 불러왔습니다. K로 저장하면 v3에 기록됩니다.");
-            }
             m->camera = WorldGeometry::Project(m->world.Player().Position());
             m->monitorSnapshot = {};
             m->monitorCursor = 0;
             m->monitorReady = false;
+            if (m->world.arcana)
+            {
+                m->openingPage = Impl::OpeningPage::Complete;
+                m->help = false;
+                m->questOpen = false;
+            }
         }
         ClearKeys();
         return;
@@ -1054,7 +1387,7 @@ void LenaGame::KeyDown(unsigned char key)
                                                 : L"저장 실패: 파일 경로와 권한을 확인하세요.");
         return;
     }
-    if (m->help || m->world.gameOver)
+    if (m->Paused())
     {
         return;
     }

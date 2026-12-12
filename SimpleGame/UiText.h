@@ -286,6 +286,22 @@ class UiText
         }
     }
 
+    void Precache(const std::wstring& text)
+    {
+        Profiler::Scope scope("text.startup_precache");
+        if (!atlas)
+        {
+            return;
+        }
+        for (wchar_t character : text)
+        {
+            if (character >= L' ')
+            {
+                GetGlyph(character);
+            }
+        }
+    }
+
     void Draw(float x, float y, const std::wstring& text, RenderColor color, float scale = 1)
     {
         Profiler::Scope profile("text.submit");

@@ -448,3 +448,17 @@ housing.indoors_count / housing.returning_count: 생존 실내 주민/귀가 중
 실내 개체는 야외 공간 탐색·관측·피격·소문 접촉·미니맵에서 제외한다.
 기존 지표 scene.hidden_or_culled, render.world, lena.observe 및 housing.update를 함께 비교한다.
 실제 FPS 개선과 주민 출입 화면은 측정/실행으로 확인하지 않았다.
+
+17. 숲 생태계 분포
+
+ecology.habitats_build: 시드 생성 때 거리 가중 후보지를 만들고 정렬하는 CPU ms. 매 프레임 재생성하지 않는다.
+ecology.candidate_count: 연결된 숲 후보 수. arcana.monster_spawn_points: 마수 배치/리젠 후보 수(최대 256).
+ecology.wildlife_habitats: 일반 야생동물 서식지 수(29).
+ecology.restore_habitats: 저장을 불러온 뒤 옛 서식 기준점을 갱신하는 CPU ms.
+ecology.habitats_migrated: 갱신한 서식지 수. 실제 위치/사체/세대는 옮기거나 복원하지 않는다.
+ecology.migration_steps: 새 서식지로 향하는 짧은 배회 목적지를 선택한 횟수.
+ecology.wildlife_near_village / ecology.wildlife_deep_forest 및
+ecology.monsters_near_village / ecology.monsters_deep_forest: 모니터 통계 수집 때 갱신하는 현재 생존 수.
+거리 기준은 각 마을의 실제 반경 바깥 여유 거리 중 최솟값에서 15 미만 / 35 이상 월드 단위다.
+가운데 구역은 JSON의 *_forest로 확인한다. iss01 통합은 가변 마을 반경과 공통 Roads()를 사용한다.
+기존 lena.pathfind, navigation.expanded_nodes, navigation.search_budget_exhausted와 함께 기존 저장의 이주 비용을 비교한다.

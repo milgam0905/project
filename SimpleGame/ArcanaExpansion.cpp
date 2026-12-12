@@ -14,14 +14,69 @@ namespace Arcana
 {
     const std::array<Village, 5>& Villages()
     {
-        // Each spoke projects to 3360 pixels: 19.76 seconds at 170 pixels/second.
+        // Screen-clock directions after the isometric projection: 2, 5, 8, 11 o'clock.
         static const std::array<Village, 5> villages = {
-            {{"belheim", "belheim_region", L"벨하임", {0, 3}},
-             {"arsen", "arsen_region", L"아르센", {40, -37}},
-             {"kardin", "kardin_region", L"카르딘", {-40, 43}},
-             {"elysia_outpost", "elysia_region", L"엘리시아 전초마을", {-80, -77}},
-             {"north_refuge", "north_forest", L"북부 숲 피난촌", {80, 83}}}};
+            {{"belheim", "belheim_region", L"벨하임 대도시", {0, 0}, 48, 29.f},
+             {"arsen", "arsen_region", L"아르센", {-20, -90}, 24, 19.f},
+             {"kardin", "kardin_region", L"카르딘", {85, 35}, 18, 16.f},
+             {"elysia_outpost", "elysia_region", L"엘리시아", {15, 85}, 30, 22.f},
+             {"north_refuge", "north_forest", L"북부 숲 마을", {-80, -40}, 12, 14.f}}};
         return villages;
+    }
+
+    const std::array<Road, 11>& Roads()
+    {
+        // A ring around the castle joins the four spokes without crossing its walls.
+        static const std::array<Road, 11> roads = {
+            {{{-6, -18}, Villages()[1].center},
+             {{18, 6}, Villages()[2].center},
+             {{6, 18}, Villages()[3].center},
+             {{-18, -6}, Villages()[4].center},
+             {{-18, -6}, {-6, -18}},
+             {{-6, -18}, {18, 6}},
+             {{18, 6}, {6, 18}},
+             {{6, 18}, {-18, -6}},
+             {{0, 5.8f}, {6, 18}},
+             {StartingVillageEntrance, Villages()[StartingVillage].center},
+             {BurnedHouse, StartingVillageEntrance}}};
+        return roads;
+    }
+
+    RenderPoint Market(int village)
+    {
+        return village == 0 ? RenderPoint{10, 10} : Villages().at(village).center;
+    }
+
+    std::array<RenderPoint, 4> MapCorners()
+    {
+        return {{{-180, -60}, {-60, -180}, {180, 60}, {60, 180}}};
+    }
+
+    bool InsideMap(RenderPoint p, float margin)
+    {
+        const auto screen = WorldGeometry::Project(p);
+        const float limit = MapHalfPixels - margin * 42.f;
+        return std::abs(screen.x) <= limit && std::abs(screen.y) <= limit;
+    }
+
+    bool CastleFootprint(RenderPoint p, float margin)
+    {
+        return std::abs(p.x) < 5.f + margin && std::abs(p.y) < 5.f + margin;
+    }
+
+    int HouseOffset(int village)
+    {
+        int offset = 0;
+        for (int i = 0; i < village; ++i)
+        {
+            offset += Villages().at(i).population;
+        }
+        return offset;
+    }
+
+    int TotalResidents()
+    {
+        return HouseOffset(static_cast<int>(Villages().size()));
     }
 
     Lena::Town& Module::Town(int village)
@@ -40,10 +95,10 @@ namespace Arcana
         for (int i = 0; i < 5; ++i)
         {
             float distance = Lena::Distance(point, Villages()[i].center);
-            if (distance < radius)
+            if (distance < (radius < 0 ? Villages()[i].radius : radius) &&
+                (result < 0 || distance < Lena::Distance(point, Villages()[result].center)))
             {
                 result = i;
-                radius = distance;
             }
         }
         return result;
@@ -78,52 +133,24 @@ namespace Arcana
 
     RenderPoint Module::DrinkingPoint(const Lena::Person& person) const
     {
+        if (person.species != Lena::Species::Human)
+        {
+            // Wildlife forages for moisture locally instead of travelling to a village well.
+            return world.Safe(person.Position());
+        }
         int village = Location(person.Position(), 1e9f);
-        const auto center = Villages()[village].center;
+        const auto center = Market(village);
         return world.Safe({center.x + 1, center.y - 2});
-    }
-
-    void Module::PrepareMonsterSpawns()
-    {
-        Profiler::Scope scope("arcana.spawn_points_build");
-        for (int branch = 1; branch < 5; ++branch)
-        {
-            auto a = Villages()[0].center;
-            auto b = Villages()[branch].center;
-            float length = Lena::Distance(a, b);
-            RenderPoint normal{-(b.y - a.y) / length, (b.x - a.x) / length};
-            for (int i = 0; i < 36; ++i)
-            {
-                float t = .43f + (i / 2) * .017f;
-                float side = i % 2 == 0 ? -6.f : 6.f;
-                RenderPoint p{a.x + (b.x - a.x) * t + normal.x * side,
-                              a.y + (b.y - a.y) * t + normal.y * side};
-                p = world.Safe(p);
-                bool duplicate = std::any_of(monsterSpawns.begin(),
-                                             monsterSpawns.end(),
-                                             [&](RenderPoint other)
-                                             {
-                                                 return Lena::Distance(p, other) < .6f;
-                                             });
-                if (!duplicate && Location(p, VillageRadius) < 0 &&
-                    Lena::Distance(p, world.canal) > 26 && world.Walkable(p))
-                {
-                    monsterSpawns.push_back(p);
-                }
-            }
-        }
-        if (monsterSpawns.size() < 100)
-        {
-            throw std::runtime_error("ARCANA expansion has insufficient connected monster spawns");
-        }
-        Profiler::Gauge("arcana.monster_spawn_points", static_cast<double>(monsterSpawns.size()));
     }
 
     bool Module::Respawn(Lena::Person& p)
     {
-        for (size_t attempt = 0; attempt < monsterSpawns.size(); ++attempt)
+        const auto patrol = roadPatrols.find(p.GetId());
+        const auto& sites =
+            patrol == roadPatrols.end() ? monsterSpawns : roadHabitats[patrol->second];
+        for (size_t attempt = 0; attempt < sites.size(); ++attempt)
         {
-            auto candidate = monsterSpawns[(++progress.respawnSequence) % monsterSpawns.size()];
+            auto candidate = sites[(++progress.respawnSequence) % sites.size()];
             if (Lena::Distance(candidate, world.canal) < 26 ||
                 Lena::Distance(candidate, p.Position()) < 12 ||
                 Lena::Distance(candidate, world.Player().Position()) < 12)
@@ -204,6 +231,7 @@ namespace Arcana
     void Module::UpdateExpansion(float dt)
     {
         Profiler::Scope scope("arcana.expansion_update");
+        UpdateEvents(dt);
         int monsters = 0, carriers = 0, indoorCount = 0, returningCount = 0;
         bool indexChanged = false;
         auto& remnants = progress.remnants;
@@ -421,8 +449,8 @@ namespace Arcana
                 present ? std::max(0.0, 100 - fear * .5 - grief * .25 - anger * .25 - recent * 3)
                         : 0;
             entry.metrics.insert({{"population", count},
-                                  {"npc_capacity", 20},
-                                  {"house_count", HousesPerVillage},
+                                  {"npc_capacity", Villages()[v].population},
+                                  {"house_count", Villages()[v].population},
                                   {"npcs_present", present},
                                   {"npcs_indoors", indoors},
                                   {"npcs_outdoors", present - indoors},

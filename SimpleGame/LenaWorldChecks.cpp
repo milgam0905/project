@@ -6,9 +6,11 @@
 #include "ArcanaWorld.h"
 #include "WorldGeometry.h"
 #include <Windows.h>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <sstream>
 
 bool Lena::World::SelfTest()
 {
@@ -159,8 +161,37 @@ bool Lena::World::ArcanaSelfTest()
         failed += condition ? 0 : 1;
     };
     World world(true);
-    check(world.houses.size() == Arcana::Villages().size() * Arcana::HousesPerVillage,
-          "twenty_houses_per_village");
+    check(world.houses.size() == static_cast<size_t>(Arcana::TotalResidents()),
+          "variable_settlement_house_counts");
+    const auto corners = Arcana::MapCorners();
+    const auto topLeft = WorldGeometry::Project(corners[0]);
+    const auto topRight = WorldGeometry::Project(corners[1]);
+    const auto bottomRight = WorldGeometry::Project(corners[2]);
+    const auto bottomLeft = WorldGeometry::Project(corners[3]);
+    check(topLeft.x == bottomLeft.x && topRight.x == bottomRight.x && topLeft.y == topRight.y &&
+              bottomLeft.y == bottomRight.y && !world.InBounds({150, 150}) &&
+              !world.Walkable({0, 0}),
+          "screen_square_boundary_and_solid_castle");
+    check(Distance(world.Player().Position(), Arcana::BurnedHouse) < .001f &&
+              world.arcana->Location(world.Player().Position()) < 0 &&
+              world.arcana->Location(world.Player().Position(), 1e9f) == Arcana::StartingVillage &&
+              Arcana::VillageClearance(world.Player().Position()) >= 6 &&
+              Arcana::VillageClearance(world.Player().Position()) <= 14 &&
+              world.Walkable(world.Player().Position()),
+          "story_starts_at_burned_house_outside_north_village");
+    check(Distance(Arcana::Roads().back().start, Arcana::BurnedHouse) < .001f &&
+              Distance(Arcana::Roads().back().end, Arcana::StartingVillageEntrance) < .001f,
+          "burned_house_path_joins_existing_village_entrance");
+    bool lordAtCastle = false;
+    for (auto id : world.people)
+    {
+        const auto* p = world.Find(id);
+        if (p->key == "arcana:belheim:lord")
+        {
+            lordAtCastle = p->settlement == 0 && p->household == 0 && world.Walkable(p->home);
+        }
+    }
+    check(lordAtCastle, "noble_lord_has_castle_household");
     std::set<int> occupiedHomes;
     bool accessibleHomes = true;
     for (auto id : world.people)
@@ -169,11 +200,13 @@ bool Lena::World::ArcanaSelfTest()
         if (p->species == Species::Human && p->role != Role::Player)
         {
             accessibleHomes = accessibleHomes && p->household >= 0 &&
-                              p->household / Arcana::HousesPerVillage == p->settlement &&
+                              p->household >= Arcana::HouseOffset(p->settlement) &&
+                              p->household < Arcana::HouseOffset(p->settlement + 1) &&
                               world.Walkable(p->home) && occupiedHomes.insert(p->household).second;
         }
     }
-    check(accessibleHomes && occupiedHomes.size() == 100, "unique_connected_resident_doorways");
+    check(accessibleHomes && occupiedHomes.size() == static_cast<size_t>(Arcana::TotalResidents()),
+          "unique_connected_resident_doorways");
     {
         RenderPoint logical{};
         check(WorldGeometry::LogicalCursor({640, 400}, 1280, 800, 2560, 1600, logical) &&
@@ -404,15 +437,92 @@ bool Lena::World::ArcanaSelfTest()
     }
     world.Player().SetPosition(originalPosition);
     auto snapshot = world.Capture(false);
-    check(world.Population(Species::Human) == 100 && world.Population(Species::Deer) == 28 &&
-              world.people.size() == 230 && snapshot.settlements.size() == 5,
-          "five_villages_and_fixed_capacity");
+    check(world.Population(Species::Human) == Arcana::TotalResidents() &&
+              world.Population(Species::Deer) == 28 &&
+              world.people.size() == static_cast<size_t>(Arcana::TotalResidents() + 130) &&
+              snapshot.settlements.size() == 5,
+          "central_city_and_four_distinct_villages");
     int monsterCount = 0;
     for (const auto& entity : snapshot.entities)
     {
         monsterCount += entity.kind == "monster";
     }
     check(monsterCount == 100, "one_hundred_monsters_excludes_wildlife");
+    std::array<int, 4> roadMonsters{};
+    bool roadHabitatsConnected = true;
+    for (auto id : world.people)
+    {
+        const auto* p = world.Find(id);
+        int index = -1;
+        if (p->key == "beast_01")
+        {
+            index = 0;
+        }
+        else if (p->key.compare(0, 15, "arcana:monster:") == 0)
+        {
+            index = std::stoi(p->key.substr(15));
+        }
+        if (index < 0 || index >= 16)
+        {
+            continue;
+        }
+        const auto& road = Arcana::Roads()[index / 4];
+        const float dx = road.end.x - road.start.x, dy = road.end.y - road.start.y;
+        const auto position = p->home;
+        const float t = ((position.x - road.start.x) * dx + (position.y - road.start.y) * dy) /
+                        (dx * dx + dy * dy);
+        const RenderPoint onRoad{road.start.x + dx * t, road.start.y + dy * t};
+        roadHabitatsConnected = roadHabitatsConnected && t > 0 && t < 1 &&
+                                Distance(position, onRoad) < .01f && world.Walkable(position) &&
+                                Arcana::VillageClearance(position) >= 3;
+        ++roadMonsters[index / 4];
+    }
+    check(roadHabitatsConnected && std::all_of(roadMonsters.begin(),
+                                               roadMonsters.end(),
+                                               [](int count)
+                                               {
+                                                   return count == 4;
+                                               }),
+          "four_roaming_monsters_per_inter_village_road");
+    int wildlifeNear = 0, wildlifeDeep = 0, creaturesAtOuterEdge = 0;
+    std::array<bool, 4> forestQuadrants{};
+    bool forestWandering = true, localWildlifeDrinking = true;
+    for (auto id : world.people)
+    {
+        const auto* p = world.Find(id);
+        if (!p || p->species == Species::Human)
+        {
+            continue;
+        }
+        const auto position = p->Position();
+        const float distance = Arcana::VillageClearance(position);
+        if (!p->beast)
+        {
+            wildlifeNear += distance < 15;
+            wildlifeDeep += distance >= 35;
+            localWildlifeDrinking =
+                localWildlifeDrinking && Distance(world.arcana->DrinkingPoint(*p), position) < 2;
+        }
+        creaturesAtOuterEdge += std::abs(position.x) > 65 || std::abs(position.y) > 65;
+        forestQuadrants[(position.x >= 0 ? 1 : 0) + (position.y >= 0 ? 2 : 0)] = true;
+        for (float phase : {0.f, 1.f, 2.f, 3.f, 4.f, 5.f})
+        {
+            const auto destination = world.arcana->WanderPoint(*p, phase);
+            forestWandering = forestWandering && world.Walkable(destination) &&
+                              Arcana::VillageClearance(destination) >= 1;
+        }
+    }
+    check(wildlifeNear <= 2 && wildlifeDeep > wildlifeNear,
+          "wildlife_density_prefers_deep_forest_over_village_edges");
+    check(creaturesAtOuterEdge > 20 && std::all_of(forestQuadrants.begin(),
+                                                   forestQuadrants.end(),
+                                                   [](bool present)
+                                                   {
+                                                       return present;
+                                                   }),
+          "forest_creatures_cover_outer_map_and_all_quadrants");
+    check(forestWandering, "forest_wander_goals_are_connected_and_outside_villages");
+    check(localWildlifeDrinking, "wildlife_does_not_return_to_village_wells");
     auto slice = world.Capture(false, 0, 16, false);
     check(slice.entities.size() == 16 && slice.settlements.empty(), "bounded_monitor_entity_slice");
     bool safeStart = true;
@@ -426,14 +536,15 @@ bool Lena::World::ArcanaSelfTest()
         }
     }
     check(safeStart, "monster_spawns_avoid_start_and_villages");
-    for (const auto& village : snapshot.settlements)
+    for (size_t v = 0; v < snapshot.settlements.size(); ++v)
     {
-        check(village.metrics.at("population") == 20, "twenty_residents_per_village");
+        check(snapshot.settlements[v].metrics.at("population") == Arcana::Villages()[v].population,
+              "configured_settlement_population");
     }
-    for (int v = 1; v < 5; ++v)
+    for (const auto& road : Arcana::Roads())
     {
-        auto start = Arcana::Villages()[0].center;
-        auto goal = Arcana::Villages()[v].center;
+        auto start = road.start;
+        auto goal = road.end;
         world.Player().SetPosition(start);
         auto screen = WorldGeometry::Project({goal.x - start.x, goal.y - start.y});
         float seconds = std::hypot(screen.x, screen.y) / 170;
@@ -445,9 +556,8 @@ bool Lena::World::ArcanaSelfTest()
             RenderPoint target{start.x + (goal.x - start.x) * t, start.y + (goal.y - start.y) * t};
             clear = world.Move(world.Player(), target, 1) && clear;
         }
-        check(clear && seconds >= 19 && seconds <= 21 &&
-                  Distance(world.Player().Position(), goal) < .01f,
-              "connected_twenty_second_town_road");
+        check(clear && Distance(world.Player().Position(), goal) < .01f,
+              "connected_castle_ring_and_village_roads");
     }
     world.Player().SetPosition(originalPosition);
     Person* beast = nullptr;
@@ -534,11 +644,11 @@ bool Lena::World::ArcanaSelfTest()
     auto rumor = world.facts.back().id;
     serdin->state.known.insert(rumor);
     auto serdinStart = serdin->Position();
-    serdin->SetPosition(Arcana::Villages()[0].center);
+    serdin->SetPosition(Arcana::Roads()[0].start);
     listener->SetPosition(Arcana::Villages()[1].center);
     world.arcana->Share(*serdin, *listener);
     check(!listener->state.known.count(rumor), "rumor_cannot_cross_villages_remotely");
-    for (int i = 0; i < 1600 && Distance(serdin->Position(), listener->Position()) >= 1; ++i)
+    for (int i = 0; i < 4000 && Distance(serdin->Position(), listener->Position()) >= 1; ++i)
     {
         world.Move(*serdin, listener->Position(), 2.4f / 60);
     }
@@ -554,6 +664,15 @@ bool Lena::World::ArcanaSelfTest()
               Distance(beast->Position(), previousSpawn) >= 12 &&
               Distance(beast->Position(), world.Player().Position()) >= 12,
           "new_monster_generation_respawns_elsewhere");
+    const auto& patrolRoad = Arcana::Roads()[0];
+    const float roadX = patrolRoad.end.x - patrolRoad.start.x;
+    const float roadY = patrolRoad.end.y - patrolRoad.start.y;
+    const auto respawn = beast->Position();
+    check(std::abs((respawn.x - patrolRoad.start.x) * roadY -
+                   (respawn.y - patrolRoad.start.y) * roadX) /
+                  Distance(patrolRoad.start, patrolRoad.end) <
+              .01f,
+          "road_patrol_respawns_in_its_original_corridor");
     check(resident->state.dead, "npc_death_does_not_respawn");
     auto unabsorbedDeath = beast->Position();
     world.Damage(world.Player(), *beast, 1000);
@@ -602,34 +721,33 @@ bool Lena::World::ArcanaSelfTest()
     World legacy;
     check(!legacy.Load(file), "legacy_save_isolation");
 
-    // Simulate a v2 occupant on land now covered by a new house and an old shared doorway.
+    // v4 is a new topology and population, so old layouts must fail atomically.
     const auto playerPosition = world.Player().Position();
     world.Player().SetPosition(world.houses[6]);
-    const auto oldDoor = world.houses[0];
-    housingResident->SetPosition(world.Safe({oldDoor.x, oldDoor.y + 1.8f}));
-    check(world.Save(file), "write_old_layout_fixture");
+    check(world.Save(file), "write_blocked_position_fixture");
     world.Player().SetPosition(playerPosition);
-    housingResident->SetPosition(housingResident->home);
     const auto unchangedPosition = restored.Player().Position();
     check(!restored.Load(file) && Distance(restored.Player().Position(), unchangedPosition) < .001f,
-          "v3_rejects_blocked_position_atomically");
+          "v4_rejects_blocked_position_atomically");
+    check(world.Save(file), "write_v4_layout_fixture");
     std::string saveContents;
     {
         std::ifstream input(file, std::ios::binary);
         saveContents.assign(std::istreambuf_iterator<char>(input),
                             std::istreambuf_iterator<char>());
     }
-    saveContents.replace(0, std::string("ARCANA_SAVE_3").size(), "ARCANA_SAVE_2");
+    for (const char* header : {"ARCANA_SAVE_3", "ARCANA_SAVE_2"})
     {
-        std::ofstream output(file, std::ios::binary | std::ios::trunc);
-        output << saveContents;
+        auto oldLayout = saveContents;
+        oldLayout.replace(0, std::string("ARCANA_SAVE_4").size(), header);
+        {
+            std::ofstream output(file, std::ios::binary | std::ios::trunc);
+            output << oldLayout;
+        }
+        check(!restored.Load(file) &&
+                  Distance(restored.Player().Position(), unchangedPosition) < .001f,
+              "old_layout_does_not_change_v4_world");
     }
-    check(restored.Load(file) && restored.Walkable(restored.Player().Position()) &&
-              restored.Find(housingResident->GetId())->indoors &&
-              Distance(restored.Find(housingResident->GetId())->Position(), housingResident->home) <
-                  .001f &&
-              restored.Find(resident->GetId())->state.dead && restored.arcana->State().step == 7,
-          "v2_layout_migration_preserves_indoor_death_and_quest_state");
     const auto housingTag = saveContents.find("ARCANA_HOUSING_1");
     if (housingTag != std::string::npos)
     {
@@ -638,12 +756,311 @@ bool Lena::World::ArcanaSelfTest()
             std::ofstream output(file, std::ios::binary | std::ios::trunc);
             output << saveContents;
         }
-        check(restored.Load(file) && !restored.Find(housingResident->GetId())->indoors &&
-                  restored.Find(resident->GetId())->state.dead,
-              "v2_without_housing_extension_remains_readable");
+        check(!restored.Load(file), "v4_requires_housing_extension");
+    }
+    Person* migratingWildlife = nullptr;
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p->species == Species::Deer && !p->state.dead)
+        {
+            migratingWildlife = p;
+            break;
+        }
+    }
+    if (migratingWildlife)
+    {
+        const auto oldHabitat =
+            world.Safe(Distance(migratingWildlife->home, {-25, 12}) < 5 ? RenderPoint{-19, 15}
+                                                                        : RenderPoint{-25, 12});
+        migratingWildlife->SetPosition(oldHabitat);
+        migratingWildlife->state.habitat = oldHabitat;
+        migratingWildlife->state.action = Action::Wander;
+        check(world.Save(file) && restored.Load(file), "restore_old_wildlife_habitat_save");
+        const auto* migrated = restored.Find(migratingWildlife->GetId());
+        check(migrated && !migrated->state.dead &&
+                  Distance(migrated->Position(), oldHabitat) < .001f &&
+                  Distance(migrated->home, oldHabitat) > 1 &&
+                  Distance(migrated->state.habitat, migrated->home) < .001f,
+              "old_wildlife_save_migrates_home_without_teleport_or_resurrection");
     }
     DeleteFileW(file);
     DeleteFileW((std::wstring(file) + L".tmp").c_str());
+    check(ArcanaEventSelfTest(), "village_event_regressions");
     std::cout << "[ArcanaCheck] failures=" << failed << '\n';
+    return failed == 0;
+}
+
+bool Lena::World::ArcanaEventSelfTest()
+{
+    int failed = 0;
+    auto check = [&](bool condition, const char* name)
+    {
+        std::cout << "[ArcanaEventCheck] " << (condition ? "PASS " : "FAIL ") << name << '\n';
+        failed += condition ? 0 : 1;
+    };
+    using Arcana::EventAssignment;
+    using Arcana::EventDuty;
+    // Exercise automatic scheduling as well as the deterministic scenarios below.
+    World scheduled(true);
+    const auto originalCount = scheduled.people.size();
+    auto schedule = scheduled.arcana->State();
+    schedule.events.nextRaid = 600;
+    schedule.events.nextHunt.fill(0);
+    scheduled.arcana->Restore(schedule);
+    for (int village = 0; village < 5; ++village)
+    {
+        scheduled.arcana->Town(village).food = 0;
+    }
+    scheduled.arcana->Update(1);
+    std::set<Actor::Id> reservedPrey;
+    bool uniquePrey = true;
+    for (const auto& pair : scheduled.arcana->State().events.assignments)
+    {
+        if (pair.second.duty == EventDuty::Hunter)
+        {
+            uniquePrey = reservedPrey.insert(pair.second.target).second && uniquePrey;
+        }
+    }
+    check(!reservedPrey.empty() && uniquePrey, "food_shortage_schedules_distinct_wildlife_hunts");
+    schedule = scheduled.arcana->State();
+    schedule.events.nextRaid = 0;
+    schedule.events.nextHunt.fill(600);
+    scheduled.arcana->Restore(schedule);
+    scheduled.arcana->Update(1);
+    int packSize = 0;
+    for (const auto& pair : scheduled.arcana->State().events.assignments)
+    {
+        packSize += pair.second.duty == EventDuty::Raider;
+    }
+    check(scheduled.arcana->State().events.raidVillage >= 0 && packSize >= 6 && packSize <= 10 &&
+              scheduled.people.size() == originalCount,
+          "periodic_raid_recruits_existing_monster_pack");
+    World world(true);
+    std::vector<Person*> beasts;
+    Person* guard = nullptr;
+    Person* prey = nullptr;
+    Person* hunter = nullptr;
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p->beast)
+        {
+            beasts.push_back(p);
+        }
+        if (p->settlement == 0 && p->role == Role::Guard)
+        {
+            guard = p;
+        }
+        if (p->species == Species::Deer)
+        {
+            prey = p;
+        }
+        if (p->settlement == 0 && p->role == Role::Resident && p->key.compare(0, 7, "arcana:") == 0)
+        {
+            hunter = p;
+        }
+    }
+    if (!guard || !prey || !hunter || beasts.size() < 10)
+    {
+        check(false, "event_fixture_actors");
+        return false;
+    }
+    // Keep this scenario intentionally outnumbered even when the city gains more guards.
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p != guard && p->settlement == 0 && p->role == Role::Guard)
+        {
+            p->state.surrendered = true;
+        }
+    }
+    auto state = world.arcana->State();
+    auto& events = state.events;
+    events.raidVillage = 0;
+    events.raidRemaining = 240;
+    events.assemblyRemaining = 0;
+    events.alarm = true;
+    events.rally = world.Safe({10, 3});
+    events.nextHunt.fill(600);
+    for (size_t i = 0; i < 10; ++i)
+    {
+        EventAssignment assignment;
+        assignment.duty = EventDuty::Raider;
+        assignment.generation = beasts[i]->state.generation;
+        events.assignments[beasts[i]->GetId()] = assignment;
+        beasts[i]->SetPosition(world.Safe({10.f + static_cast<float>(i % 3), 3.f}));
+    }
+    world.arcana->Restore(state);
+    world.RebuildIndex();
+    world.arcana->Update(1);
+    const auto& active = world.arcana->State().events;
+    check(active.assignments.count(guard->GetId()) &&
+              active.assignments.at(guard->GetId()).duty == EventDuty::Defender,
+          "alarm_mobilizes_local_guards");
+    Person* sheltered = nullptr;
+    Person* messenger = nullptr;
+    int donor = -1;
+    for (const auto& pair : active.assignments)
+    {
+        if (pair.second.duty == EventDuty::Shelter)
+        {
+            sheltered = world.Find(pair.first);
+        }
+        if (pair.second.duty == EventDuty::Messenger)
+        {
+            messenger = world.Find(pair.first);
+            donor = pair.second.village;
+        }
+    }
+    check(sheltered != nullptr, "alarm_assigns_civilian_shelter");
+    if (sheltered)
+    {
+        sheltered->SetPosition(sheltered->home);
+        world.arcana->Decide(*sheltered);
+        world.Act(*sheltered, .1f);
+        check(sheltered->indoors && !sheltered->IsVisible(), "civilian_hides_inside_own_house");
+        sheltered->state.threatSeconds = 10;
+        sheltered->state.aggressor = beasts.front()->GetId();
+        world.arcana->Decide(*sheltered);
+        world.Act(*sheltered, .1f);
+        check(sheltered->indoors, "alarm_keeps_threatened_resident_indoors");
+    }
+    check(messenger != nullptr && donor >= 0, "outnumbered_defenders_send_messenger");
+    if (messenger)
+    {
+        auto supportCount = [&]()
+        {
+            int count = 0;
+            for (const auto& pair : world.arcana->State().events.assignments)
+            {
+                const auto* p = world.Find(pair.first);
+                count += pair.second.duty == EventDuty::Defender && p->settlement == donor;
+            }
+            return count;
+        };
+        check(supportCount() == 0, "no_reinforcements_before_message_arrival");
+        messenger->SetPosition(Arcana::Villages()[donor].center);
+        auto* recipient = world.arcana->LocalGuard(*messenger);
+        check(recipient != nullptr, "donor_has_local_recipient");
+        if (recipient)
+        {
+            messenger->indoors = false;
+            messenger->SetVisible(true);
+            messenger->SetPosition(recipient->Position());
+            world.arcana->Update(1);
+            check(supportCount() > 0 && supportCount() <= 2,
+                  "physical_message_dispatches_bounded_reinforcements");
+            check(world.arcana->State().events.assignments.at(messenger->GetId()).duty ==
+                      EventDuty::Returning,
+                  "messenger_returns_after_delivery");
+        }
+    }
+    guard->SetPosition(beasts.front()->Position());
+    guard->state.cooldown = 0;
+    world.RebuildIndex();
+    world.arcana->Decide(*guard);
+    auto* combatTarget = world.Find(guard->state.target);
+    check(guard->state.action == Action::Attack && combatTarget && combatTarget->beast,
+          "assembled_defender_engages_monsters");
+    if (combatTarget)
+    {
+        const float before = combatTarget->state.health;
+        world.Act(*guard, .01f);
+        check(combatTarget->state.health < before, "event_combat_applies_real_damage");
+    }
+    wchar_t directory[MAX_PATH]{};
+    wchar_t file[MAX_PATH]{};
+    const DWORD length = GetTempPathW(MAX_PATH, directory);
+    if (length && length < MAX_PATH && GetTempFileNameW(directory, L"evt", 0, file))
+    {
+        check(world.Save(file), "save_active_raid_with_shelter_and_reinforcements");
+        World restored(true);
+        check(restored.Load(file) && restored.arcana->State().events.raidVillage == 0 &&
+                  restored.arcana->State().events.assignments.size() ==
+                      world.arcana->State().events.assignments.size(),
+              "load_full_world_with_active_event");
+        DeleteFileW(file);
+        DeleteFileW((std::wstring(file) + L".tmp").c_str());
+    }
+    else
+    {
+        check(false, "temporary_event_save_path");
+    }
+    // World event serialization is independent of the native action scheduler.
+    std::stringstream snapshot;
+    world.arcana->Write(snapshot);
+    Arcana::Progress loaded;
+    check(world.arcana->Read(snapshot, loaded, world.minutes) && loaded.events.raidVillage == 0 &&
+              loaded.events.assignments.size() == world.arcana->State().events.assignments.size(),
+          "active_event_assignments_round_trip");
+    std::string invalid = snapshot.str();
+    const auto tag = invalid.find("ARCANA_EVENTS_1 0 ");
+    if (tag != std::string::npos)
+    {
+        invalid.replace(tag, std::string("ARCANA_EVENTS_1 0 ").size(), "ARCANA_EVENTS_1 9 ");
+        std::stringstream corrupt(invalid);
+        Arcana::Progress rejected;
+        check(!world.arcana->Read(corrupt, rejected, world.minutes),
+              "invalid_event_village_rejected");
+    }
+    std::string legacy = snapshot.str();
+    legacy.replace(legacy.find("ARCANA_PROGRESS_3"),
+                   std::string("ARCANA_PROGRESS_3").size(),
+                   "ARCANA_PROGRESS_2");
+    const auto extension = legacy.find("ARCANA_EVENTS_1");
+    legacy.erase(extension);
+    std::stringstream oldSave(legacy);
+    Arcana::Progress migrated;
+    check(world.arcana->Read(oldSave, migrated, world.minutes) &&
+              migrated.events.raidVillage == -1 && migrated.events.assignments.empty(),
+          "pre_event_progress_remains_readable");
+    ++beasts.front()->state.generation;
+    world.arcana->Update(1);
+    check(!world.arcana->State().events.assignments.count(beasts.front()->GetId()),
+          "replacement_generation_does_not_inherit_raid_duty");
+    for (size_t i = 0; i < 10; ++i)
+    {
+        beasts[i]->state.dead = true;
+        beasts[i]->state.health = 0;
+    }
+    world.arcana->Update(1);
+    check(world.arcana->State().events.raidVillage == -1 && !world.arcana->State().events.alarm,
+          "defeated_pack_ends_alarm");
+    // Clear remaining duties to isolate hunting, and suppress random event scheduling.
+    state = world.arcana->State();
+    state.events.assignments.clear();
+    state.events.nextRaid = 600;
+    state.events.nextHunt.fill(600);
+    EventAssignment hunt;
+    hunt.duty = EventDuty::Hunter;
+    hunt.target = prey->GetId();
+    hunt.targetGeneration = prey->state.generation;
+    hunt.generation = hunter->state.generation;
+    state.events.assignments[hunter->GetId()] = hunt;
+    world.arcana->Restore(state);
+    hunter->state.threatSeconds = 0;
+    hunter->indoors = false;
+    hunter->SetVisible(true);
+    hunter->SetPosition(world.Safe({24, 4}));
+    prey->SetPosition(hunter->Position());
+    prey->state.health = 14;
+    prey->state.dead = false;
+    world.arcana->Decide(*hunter);
+    world.Act(*hunter, .01f);
+    check(prey->state.dead && prey->state.corpseFood == 24, "npc_hunt_kills_real_wildlife");
+    const float foodBefore = hunter->state.food;
+    const double stockBefore = world.town.food;
+    world.arcana->Update(1);
+    check(prey->state.corpseFood == 12 && hunter->state.food == foodBefore + 12 &&
+              world.town.food == stockBefore,
+          "harvest_transfers_finite_carcass_food_without_remote_delivery");
+    hunter->SetPosition(Arcana::Market(0));
+    world.arcana->Update(1);
+    check(hunter->state.food == foodBefore && world.town.food == stockBefore + 12 &&
+              !world.arcana->State().events.assignments.count(hunter->GetId()),
+          "hunter_delivers_food_only_on_physical_return");
+    world.arcana->Update(1);
+    check(world.town.food == stockBefore + 12, "completed_hunt_cannot_duplicate_food");
     return failed == 0;
 }
