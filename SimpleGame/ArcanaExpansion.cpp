@@ -24,10 +24,10 @@ namespace Arcana
         return villages;
     }
 
-    const std::array<Road, 10>& Roads()
+    const std::array<Road, 11>& Roads()
     {
         // A ring around the castle joins the four spokes without crossing its walls.
-        static const std::array<Road, 10> roads = {
+        static const std::array<Road, 11> roads = {
             {{{-6, -18}, Villages()[1].center},
              {{18, 6}, Villages()[2].center},
              {{6, 18}, Villages()[3].center},
@@ -37,7 +37,8 @@ namespace Arcana
              {{18, 6}, {6, 18}},
              {{6, 18}, {-18, -6}},
              {{0, 5.8f}, {6, 18}},
-             {{-83, -37}, Villages()[StartingVillage].center}}};
+             {StartingVillageEntrance, Villages()[StartingVillage].center},
+             {BurnedHouse, StartingVillageEntrance}}};
         return roads;
     }
 
@@ -144,9 +145,12 @@ namespace Arcana
 
     bool Module::Respawn(Lena::Person& p)
     {
-        for (size_t attempt = 0; attempt < monsterSpawns.size(); ++attempt)
+        const auto patrol = roadPatrols.find(p.GetId());
+        const auto& sites =
+            patrol == roadPatrols.end() ? monsterSpawns : roadHabitats[patrol->second];
+        for (size_t attempt = 0; attempt < sites.size(); ++attempt)
         {
-            auto candidate = monsterSpawns[(++progress.respawnSequence) % monsterSpawns.size()];
+            auto candidate = sites[(++progress.respawnSequence) % sites.size()];
             if (Lena::Distance(candidate, world.canal) < 26 ||
                 Lena::Distance(candidate, p.Position()) < 12 ||
                 Lena::Distance(candidate, world.Player().Position()) < 12)

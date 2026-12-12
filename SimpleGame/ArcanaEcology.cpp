@@ -66,6 +66,32 @@ namespace Arcana
         Profiler::Scope scope("ecology.habitats_build");
         monsterSpawns.clear();
         wildlifeSpawns.clear();
+        roadPatrols.clear();
+        // Four travel roads: reserve four of the existing 100 monsters for each corridor.
+        // Keep the castle ring, village interiors and the player's starting refuge quiet.
+        for (size_t i = 0; i < roadHabitats.size(); ++i)
+        {
+            auto& sites = roadHabitats[i];
+            sites.clear();
+            const auto& road = Roads()[i];
+            const float length = Lena::Distance(road.start, road.end);
+            const int steps = static_cast<int>(std::ceil(length));
+            for (int step = 1; step < steps; ++step)
+            {
+                const float t = static_cast<float>(step) / steps;
+                const RenderPoint p{road.start.x + (road.end.x - road.start.x) * t,
+                                    road.start.y + (road.end.y - road.start.y) * t};
+                if (VillageClearance(p) >= 3 && Lena::Distance(p, world.canal) > 26 &&
+                    world.Walkable(p))
+                {
+                    sites.push_back(p);
+                }
+            }
+            if (sites.size() < 16)
+            {
+                throw std::runtime_error("ARCANA travel road has insufficient patrol habitats");
+            }
+        }
         std::vector<Habitat> candidates;
         std::uint32_t random = 0x41524341u;
         const float limit = world.extent - 8;
@@ -162,6 +188,17 @@ namespace Arcana
         Profiler::Gauge("ecology.candidate_count", static_cast<double>(candidates.size()));
         Profiler::Gauge("arcana.monster_spawn_points", static_cast<double>(monsterSpawns.size()));
         Profiler::Gauge("ecology.wildlife_habitats", static_cast<double>(wildlifeSpawns.size()));
+        Profiler::Gauge("ecology.road_patrol_capacity", 16);
+    }
+
+    RenderPoint Module::InitialMonsterSpawn(int index) const
+    {
+        if (index < 16)
+        {
+            const auto& sites = roadHabitats[index / 4];
+            return sites[(index % 4 + 1) * sites.size() / 5];
+        }
+        return monsterSpawns[(index - 16) * monsterSpawns.size() / 84];
     }
 
     RenderPoint Module::WanderPoint(const Lena::Person& p, float phase) const
@@ -211,13 +248,31 @@ namespace Arcana
             const auto previous = p->state.habitat;
             if (p->beast)
             {
-                if (VillageClearance(previous) >= 2 && RoadDistance(previous) >= 8 &&
-                    Lena::Distance(previous, world.canal) > 26)
+                const auto patrol = roadPatrols.find(p->GetId());
+                if (patrol != roadPatrols.end())
                 {
-                    continue;
+                    const auto& sites = roadHabitats[patrol->second];
+                    if (std::any_of(sites.begin(),
+                                    sites.end(),
+                                    [&](RenderPoint point)
+                                    {
+                                        return Lena::Distance(previous, point) < 4;
+                                    }))
+                    {
+                        continue;
+                    }
+                    p->home = sites[p->GetId() % sites.size()];
                 }
-                p->home = monsterSpawns[(p->GetId() * 83 + p->state.generation * 17) %
-                                        monsterSpawns.size()];
+                else
+                {
+                    if (VillageClearance(previous) >= 2 && RoadDistance(previous) >= 8 &&
+                        Lena::Distance(previous, world.canal) > 26)
+                    {
+                        continue;
+                    }
+                    p->home = monsterSpawns[(p->GetId() * 83 + p->state.generation * 17) %
+                                            monsterSpawns.size()];
+                }
             }
             p->work = p->state.habitat = p->home;
             if (Lena::Distance(previous, p->home) > .5f)

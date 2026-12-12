@@ -240,7 +240,7 @@ namespace Arcana
                                                         {"thomas_01", {-80, -40}},
                                                         {"ella_01", {-77, -37}},
                                                         {"isela_01", Villages()[1].center},
-                                                        {"beast_01", monsterSpawns.front()},
+                                                        {"beast_01", InitialMonsterSpawn(0)},
                                                         {"wolf_01", wildlifeSpawns.back()}};
         auto add = [&](bp::native::Entity entity, RenderPoint position, Role role, int village)
         {
@@ -265,6 +265,10 @@ namespace Arcana
             entity.region = p.region;
             definitions.emplace(entity.id, std::move(entity));
             actorIds[p.key] = p.GetId();
+            if (p.key == "beast_01")
+            {
+                roadPatrols[p.GetId()] = 0;
+            }
             return p.GetId();
         };
         // Seed the lord first so household zero is the castle rather than a cottage.
@@ -382,7 +386,11 @@ namespace Arcana
             auto e = definitions.at("beast_01");
             e.id = "arcana:monster:" + std::to_string(i);
             e.name = "흑아 멧돼지 " + std::to_string(i + 1);
-            add(e, monsterSpawns[i * monsterSpawns.size() / 100], Role::Resident, -1);
+            const auto id = add(e, InitialMonsterSpawn(i), Role::Resident, -1);
+            if (i < 16)
+            {
+                roadPatrols[id] = static_cast<size_t>(i / 4);
+            }
         }
         for (int i = 0; i < 28; ++i)
         {
@@ -432,9 +440,8 @@ namespace Arcana
         world.RebuildIndex();
         world.Log(L"아르카나 : ARCANA — 중앙 도시와 네 마을. 소식은 사람의 발로 전해진다.",
                   Lena::MessageKind::Simulation);
-        world.Log(
-            L"[E] 11시 방향 북부 숲 마을의 불탄 집 조사. 중앙 벨하임에는 영주의 성이 있습니다.",
-            Lena::MessageKind::Simulation);
+        world.Log(L"[E] 숲 가장자리의 재가 된 집 조사. 진입로를 따라가면 북부 숲 마을이 있습니다.",
+                  Lena::MessageKind::Simulation);
     }
 
     Lena::Person* Module::Named(const std::string& id) const
@@ -764,8 +771,9 @@ namespace Arcana
             else if (progress.step == 1)
             {
                 ++progress.step;
-                world.Log(L"부모의 수첩 · 은빛 문장을 획득했다. 숲길의 세르딘을 찾아가자.",
-                          Lena::MessageKind::Item);
+                world.Log(
+                    L"부모의 수첩 · 은빛 문장을 획득했다. 진입로를 따라 마을의 세르딘을 찾아가자.",
+                    Lena::MessageKind::Item);
             }
             else
             {
@@ -1173,6 +1181,7 @@ namespace Arcana
             snapshot.metrics["arcana.monster_capacity"] = 100;
             int wildlifeNear = 0, wildlifeMiddle = 0, wildlifeDeep = 0;
             int monstersNear = 0, monstersMiddle = 0, monstersDeep = 0;
+            std::array<int, 4> roadMonsters{};
             for (auto id : world.people)
             {
                 const auto* p = world.Find(id);
@@ -1183,6 +1192,18 @@ namespace Arcana
                 const float distance = VillageClearance(p->Position());
                 if (p->beast)
                 {
+                    const auto patrol = roadPatrols.find(p->GetId());
+                    if (patrol != roadPatrols.end())
+                    {
+                        const auto& sites = roadHabitats[patrol->second];
+                        roadMonsters[patrol->second] +=
+                            std::any_of(sites.begin(),
+                                        sites.end(),
+                                        [&](RenderPoint point)
+                                        {
+                                            return Lena::Distance(p->Position(), point) <= 8;
+                                        });
+                    }
                     monstersNear += distance < 15;
                     monstersMiddle += distance >= 15 && distance < 35;
                     monstersDeep += distance >= 35;
@@ -1200,6 +1221,12 @@ namespace Arcana
             snapshot.metrics["ecology.monsters_near_village"] = monstersNear;
             snapshot.metrics["ecology.monsters_forest"] = monstersMiddle;
             snapshot.metrics["ecology.monsters_deep_forest"] = monstersDeep;
+            for (size_t road = 0; road < roadMonsters.size(); ++road)
+            {
+                const auto key = "ecology.road_" + std::to_string(road + 1) + "_monsters";
+                snapshot.metrics[key] = roadMonsters[road];
+                Profiler::Gauge(key.c_str(), roadMonsters[road]);
+            }
             Profiler::Gauge("ecology.wildlife_near_village", wildlifeNear);
             Profiler::Gauge("ecology.wildlife_deep_forest", wildlifeDeep);
             Profiler::Gauge("ecology.monsters_near_village", monstersNear);

@@ -149,7 +149,7 @@ namespace Lena
         extent = arcanaMode ? 180.f : Extent;
         if (arcanaMode)
         {
-            canal = {-83, -37};
+            canal = Arcana::BurnedHouse;
             square = Arcana::Market(0);
         }
         lakeCenter = arcanaMode ? RenderPoint{35, -30} : RenderPoint{14, -8};
@@ -389,14 +389,31 @@ namespace Lena
             auto p = Position(i);
             bool open =
                 InBounds(p, 1) && !Water(p) && (!rectangularMap || !Arcana::CastleFootprint(p));
-            for (auto h : houses)
+            walk[i] = open;
+        }
+        // Rasterize each footprint once, instead of testing 132 houses in every map cell.
+        for (auto house : houses)
+        {
+            const int minX =
+                std::max(0, static_cast<int>(std::floor((house.x - 1.5f + extent) * 2)));
+            const int maxX =
+                std::min(side - 1, static_cast<int>(std::floor((house.x + 1.5f + extent) * 2)));
+            const int minY =
+                std::max(0, static_cast<int>(std::floor((house.y - 1.2f + extent) * 2)));
+            const int maxY =
+                std::min(side - 1, static_cast<int>(std::floor((house.y + 1.2f + extent) * 2)));
+            for (int y = minY; y <= maxY; ++y)
             {
-                if (std::abs(p.x - h.x) < 1.5f && std::abs(p.y - h.y) < 1.2f)
+                for (int x = minX; x <= maxX; ++x)
                 {
-                    open = false;
+                    const int cell = y * side + x;
+                    const auto p = Position(cell);
+                    if (std::abs(p.x - house.x) < 1.5f && std::abs(p.y - house.y) < 1.2f)
+                    {
+                        walk[cell] = false;
+                    }
                 }
             }
-            walk[i] = open;
         }
         // Mark only trunk-adjacent cells; a larger map should not scan every tree per cell.
         for (auto tree : trees)

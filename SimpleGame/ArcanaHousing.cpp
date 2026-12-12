@@ -60,8 +60,10 @@ namespace Arcana
             for (auto offset : candidates)
             {
                 const RenderPoint p{village.center.x + offset.x, village.center.y + offset.y};
+                // Keep the existing village entrance clearing when moving the story house.
                 bool blocked = !world.InBounds(p, 3) || CastleFootprint(p, 3) ||
                                Lena::Distance(p, world.canal) < 6 ||
+                               Lena::Distance(p, StartingVillageEntrance) < 6 ||
                                Lena::Distance(p, {-85, -40}) < 3.5f ||
                                Lena::Distance(p, {-75, -40}) < 3.5f;
                 for (const auto& road : Roads())

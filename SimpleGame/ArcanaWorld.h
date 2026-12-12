@@ -10,6 +10,8 @@ namespace Arcana
 {
     constexpr float BasicAttackDamage = 60.f;
     constexpr int StartingVillage = 4;
+    constexpr RenderPoint BurnedHouse{-83.f, -16.f};
+    constexpr RenderPoint StartingVillageEntrance{-83.f, -37.f};
     constexpr float MapHalfPixels = 5040.f;
 
     struct Village
@@ -28,7 +30,7 @@ namespace Arcana
         RenderPoint start, end;
     };
 
-    const std::array<Road, 10>& Roads();
+    const std::array<Road, 11>& Roads();
     RenderPoint Market(int village);
     std::array<RenderPoint, 4> MapCorners();
     bool InsideMap(RenderPoint point, float margin = 0);
@@ -163,6 +165,9 @@ namespace Arcana
         Lena::Person* Named(const std::string& id) const;
         std::vector<RenderPoint> monsterSpawns;
         std::vector<RenderPoint> wildlifeSpawns;
+        std::array<std::vector<RenderPoint>, 4> roadHabitats;
+        std::map<Actor::Id, size_t> roadPatrols;
+        RenderPoint InitialMonsterSpawn(int index) const;
         void PrepareEcology();
         void UpdateExpansion(float dt);
         void UpdateEconomy(double seconds);

@@ -172,8 +172,16 @@ bool Lena::World::ArcanaSelfTest()
               bottomLeft.y == bottomRight.y && !world.InBounds({150, 150}) &&
               !world.Walkable({0, 0}),
           "screen_square_boundary_and_solid_castle");
-    check(world.arcana->Location(world.Player().Position()) == Arcana::StartingVillage,
-          "story_starts_in_eleven_oclock_village");
+    check(Distance(world.Player().Position(), Arcana::BurnedHouse) < .001f &&
+              world.arcana->Location(world.Player().Position()) < 0 &&
+              world.arcana->Location(world.Player().Position(), 1e9f) == Arcana::StartingVillage &&
+              Arcana::VillageClearance(world.Player().Position()) >= 6 &&
+              Arcana::VillageClearance(world.Player().Position()) <= 14 &&
+              world.Walkable(world.Player().Position()),
+          "story_starts_at_burned_house_outside_north_village");
+    check(Distance(Arcana::Roads().back().start, Arcana::BurnedHouse) < .001f &&
+              Distance(Arcana::Roads().back().end, Arcana::StartingVillageEntrance) < .001f,
+          "burned_house_path_joins_existing_village_entrance");
     bool lordAtCastle = false;
     for (auto id : world.people)
     {
@@ -440,6 +448,42 @@ bool Lena::World::ArcanaSelfTest()
         monsterCount += entity.kind == "monster";
     }
     check(monsterCount == 100, "one_hundred_monsters_excludes_wildlife");
+    std::array<int, 4> roadMonsters{};
+    bool roadHabitatsConnected = true;
+    for (auto id : world.people)
+    {
+        const auto* p = world.Find(id);
+        int index = -1;
+        if (p->key == "beast_01")
+        {
+            index = 0;
+        }
+        else if (p->key.compare(0, 15, "arcana:monster:") == 0)
+        {
+            index = std::stoi(p->key.substr(15));
+        }
+        if (index < 0 || index >= 16)
+        {
+            continue;
+        }
+        const auto& road = Arcana::Roads()[index / 4];
+        const float dx = road.end.x - road.start.x, dy = road.end.y - road.start.y;
+        const auto position = p->home;
+        const float t = ((position.x - road.start.x) * dx + (position.y - road.start.y) * dy) /
+                        (dx * dx + dy * dy);
+        const RenderPoint onRoad{road.start.x + dx * t, road.start.y + dy * t};
+        roadHabitatsConnected = roadHabitatsConnected && t > 0 && t < 1 &&
+                                Distance(position, onRoad) < .01f && world.Walkable(position) &&
+                                Arcana::VillageClearance(position) >= 3;
+        ++roadMonsters[index / 4];
+    }
+    check(roadHabitatsConnected && std::all_of(roadMonsters.begin(),
+                                               roadMonsters.end(),
+                                               [](int count)
+                                               {
+                                                   return count == 4;
+                                               }),
+          "four_roaming_monsters_per_inter_village_road");
     int wildlifeNear = 0, wildlifeDeep = 0, creaturesAtOuterEdge = 0;
     std::array<bool, 4> forestQuadrants{};
     bool forestWandering = true, localWildlifeDrinking = true;
@@ -620,6 +664,15 @@ bool Lena::World::ArcanaSelfTest()
               Distance(beast->Position(), previousSpawn) >= 12 &&
               Distance(beast->Position(), world.Player().Position()) >= 12,
           "new_monster_generation_respawns_elsewhere");
+    const auto& patrolRoad = Arcana::Roads()[0];
+    const float roadX = patrolRoad.end.x - patrolRoad.start.x;
+    const float roadY = patrolRoad.end.y - patrolRoad.start.y;
+    const auto respawn = beast->Position();
+    check(std::abs((respawn.x - patrolRoad.start.x) * roadY -
+                   (respawn.y - patrolRoad.start.y) * roadX) /
+                  Distance(patrolRoad.start, patrolRoad.end) <
+              .01f,
+          "road_patrol_respawns_in_its_original_corridor");
     check(resident->state.dead, "npc_death_does_not_respawn");
     auto unabsorbedDeath = beast->Position();
     world.Damage(world.Player(), *beast, 1000);
