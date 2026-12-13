@@ -21,8 +21,15 @@ namespace Lena
     {
         Human,
         Wolf,
-        Deer
+        Deer,
+        Goat,
+        Boar
     };
+
+    constexpr bool Herbivore(Species species)
+    {
+        return species == Species::Deer || species == Species::Goat;
+    }
     enum class Role
     {
         Resident,
@@ -112,6 +119,7 @@ namespace Lena
         float motionSeconds = 0;
         float maxHealth = 100;
         bool beast = false;
+        int wolfPack = -1;
         std::string profile, speciesId, region;
         bool courier = false;
         bool indoors = false, returningHome = false;
@@ -183,6 +191,9 @@ namespace Lena
         static bool SelfTest();
         static bool ArcanaSelfTest();
         static bool ArcanaEventSelfTest();
+        static bool ArcanaLostHouseSelfTest();
+        static bool ArcanaMiniQuestSelfTest();
+        static bool ArcanaFaunaSelfTest();
         Person* Find(Actor::Id id) const;
         Person& Player() const;
         void Update(float dt);
@@ -232,7 +243,12 @@ namespace Lena
         std::vector<Actor::Id> Nearby(RenderPoint p, float radius) const;
         void Decide(Person& person);
         void Act(Person& person, float dt);
-        void Damage(Person& attacker, Person& target, float damage, bool intentional = false);
+        void Damage(Person& attacker,
+                    Person& target,
+                    float damage,
+                    bool intentional = false,
+                    bool periodic = false,
+                    unsigned sourceGeneration = ~0u);
         bool CanKill(const Person& attacker, const Person& target) const;
         void Observe(Person& observer);
         void Economy(double elapsed);

@@ -146,14 +146,40 @@ namespace Arcana
     bool Module::Respawn(Lena::Person& p)
     {
         const auto patrol = roadPatrols.find(p.GetId());
-        const auto& sites =
-            patrol == roadPatrols.end() ? monsterSpawns : roadHabitats[patrol->second];
+        std::vector<RenderPoint> packSites;
+        if (p.wolfPack >= 0)
+        {
+            auto anchor = packHomes[p.wolfPack];
+            for (auto id : wolfPacks[p.wolfPack])
+            {
+                const auto* member = world.Find(id);
+                if (member && member != &p && !member->state.dead)
+                {
+                    anchor = member->Position();
+                    break;
+                }
+            }
+            for (int i = 0; i < 32; ++i)
+            {
+                const float angle = i * .7853982f;
+                const float radius = 3.f + (i / 8) * 4.f;
+                packSites.push_back(world.Safe(
+                    {anchor.x + std::cos(angle) * radius, anchor.y + std::sin(angle) * radius}));
+            }
+            packSites.insert(packSites.end(), monsterSpawns.begin(), monsterSpawns.end());
+        }
+        const auto& sites = p.wolfPack >= 0               ? packSites
+                            : patrol == roadPatrols.end() ? monsterSpawns
+                                                          : roadHabitats[patrol->second];
         for (size_t attempt = 0; attempt < sites.size(); ++attempt)
         {
-            auto candidate = sites[(++progress.respawnSequence) % sites.size()];
+            ++progress.respawnSequence;
+            auto candidate =
+                sites[p.wolfPack >= 0 ? attempt : progress.respawnSequence % sites.size()];
             if (Lena::Distance(candidate, world.canal) < 26 ||
                 Lena::Distance(candidate, p.Position()) < 12 ||
-                Lena::Distance(candidate, world.Player().Position()) < 12)
+                Lena::Distance(candidate, world.Player().Position()) < 12 ||
+                VillageClearance(candidate) < 2)
             {
                 continue;
             }
@@ -402,6 +428,23 @@ namespace Arcana
             WorldMonitor::Settlement entry;
             entry.id = Villages()[v].id;
             entry.name = Villages()[v].name;
+            entry.metrics.insert({{"mini_quests_total", 0},
+                                  {"mini_quests_offered", 0},
+                                  {"mini_quests_active", 0},
+                                  {"mini_quests_ready", 0}});
+            for (const auto& quest : progress.miniQuests.quests)
+            {
+                if (quest.village == v)
+                {
+                    entry.metrics["mini_quests_total"] += 1;
+                    const char* status =
+                        quest.status == MiniQuestStatus::Offered ? "mini_quests_offered"
+                        : quest.status == MiniQuestStatus::Ready ? "mini_quests_ready"
+                                                                 : "mini_quests_active";
+                    entry.metrics[status] += 1;
+                }
+            }
+            entry.metrics["mini_quest_waiting_seconds"] = progress.miniQuests.waiting[v];
             const auto& town = Town(v);
             int count = 0, present = 0, dead = 0, indoors = 0;
             double fear = 0, grief = 0, anger = 0, hunger = 0;

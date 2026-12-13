@@ -83,6 +83,89 @@ namespace Arcana
         std::map<Actor::Id, EventAssignment> assignments;
     };
 
+    enum class LostHouseStage
+    {
+        ArsenContact,
+        ArsenLedger,
+        KardinContact,
+        CaravanBattle,
+        CaravanLedger,
+        ElysiaContact,
+        MemorialInspect,
+        MemorialBattle,
+        MemorialLedger,
+        BelheimContact,
+        BelheimArchive,
+        Complete
+    };
+
+    struct RecordSite
+    {
+        RenderPoint position;
+        const wchar_t* name;
+        const char* model;
+    };
+
+    const std::array<RecordSite, 7>& RecordSites();
+
+    struct RecordEnemy
+    {
+        Actor::Id id = 0;
+        unsigned generation = 0;
+        bool defeated = false;
+    };
+
+    struct LostHouseProgress
+    {
+        LostHouseStage stage = LostHouseStage::ArsenContact;
+        unsigned records = 0;
+        std::vector<RecordEnemy> enemies;
+    };
+
+    enum class MiniQuestKind
+    {
+        Hunt,
+        Letter,
+        Parcel
+    };
+
+    enum class MiniQuestStatus
+    {
+        Offered,
+        Active,
+        Ready
+    };
+
+    struct MiniQuest
+    {
+        std::uint64_t id = 0;
+        int village = 0;
+        Actor::Id giver = 0, recipient = 0;
+        MiniQuestKind kind = MiniQuestKind::Hunt;
+        MiniQuestStatus status = MiniQuestStatus::Offered;
+        unsigned count = 0, required = 3;
+        float reward = 0;
+        bool cargo = false;
+    };
+
+    struct MiniQuestBoard
+    {
+        std::uint64_t nextId = 1;
+        std::uint32_t random = 0x4D515354u;
+        float pulse = 0;
+        std::array<float, 5> waiting{}, roll{};
+        std::vector<MiniQuest> quests;
+    };
+
+    float MiniQuestChance(float waitingSeconds);
+
+    struct Bleeding
+    {
+        Actor::Id source = 0;
+        unsigned sourceGeneration = 0, victimGeneration = 0;
+        float remaining = 6, tick = 0;
+    };
+
     struct Progress
     {
         int step = 0;
@@ -97,6 +180,9 @@ namespace Arcana
         double lastEconomy = 0;
         std::vector<Remnant> remnants;
         VillageEvents events;
+        LostHouseProgress lostHouse;
+        MiniQuestBoard miniQuests;
+        std::map<Actor::Id, Bleeding> bleeding;
     };
 
     // Content IDs remain database TEXT IDs; SceneGraph alone owns the live Actors.
@@ -117,9 +203,25 @@ namespace Arcana
         void Rest(float dt);
         float fireSeconds = 0;
         RenderPoint firePosition{0, 0};
-        void Hit(Lena::Person& attacker, Lena::Person& victim);
+        void Hit(Lena::Person& attacker, Lena::Person& victim, bool direct = true);
+        float MovementSpeed(const Lena::Person& person) const;
+        float AttackDamage(const Lena::Person& person) const;
+        float AttackCooldown(const Lena::Person& person) const;
+        bool BleedingNow(Actor::Id id) const;
+        void RestoreFauna();
         void Enrich(WorldMonitor::Snapshot& snapshot, bool statistics = true) const;
         std::wstring Objective() const;
+        std::wstring QuestTitle() const;
+        std::vector<std::wstring> QuestJournal() const;
+        int QuestSite() const;
+        RenderPoint RecordPosition(size_t site) const;
+        RenderPoint QuestDestination() const;
+        bool LostHouseEnemy(const Lena::Person& person) const;
+        int MiniQuestMarker(const Lena::Person& person) const;
+        size_t QuestPageCount() const;
+        std::wstring QuestPageTitle(size_t page) const;
+        std::vector<std::wstring> QuestPageJournal(size_t page) const;
+        bool MiniQuestMapTarget(size_t page, RenderPoint& point) const;
         void Write(std::ostream& out) const;
         bool Read(std::istream& in,
                   Progress& result,
@@ -194,5 +296,32 @@ namespace Arcana
         unsigned EventRandom(unsigned limit);
         void WriteEvents(std::ostream& out) const;
         bool ReadEvents(std::istream& in, VillageEvents& events) const;
+        void SetupLostHouse();
+        bool LostHouseContact(const Lena::Person& person) const;
+        bool DecideLostHouse(Lena::Person& person);
+        bool InteractLostHouse();
+        void UpdateLostHouse();
+        void RecordDeath(const Lena::Person& victim);
+        std::wstring LostHouseObjective() const;
+        void WriteLostHouse(std::ostream& out) const;
+        bool ReadLostHouse(std::istream& in, LostHouseProgress& result, int step) const;
+        void UpdateMiniQuests(float dt);
+        bool CreateMiniQuest(int village);
+        bool InteractMiniQuest();
+        void MiniQuestDeath(const Lena::Person& victim);
+        bool MiniQuestDuty(const Lena::Person& person) const;
+        bool DecideMiniQuest(Lena::Person& person);
+        void CancelMiniQuest(const MiniQuest& quest);
+        const MiniQuest* MiniQuestPage(size_t page) const;
+        void WriteMiniQuests(std::ostream& out) const;
+        bool ReadMiniQuests(std::istream& in, MiniQuestBoard& result) const;
+        std::array<std::vector<Actor::Id>, 10> wolfPacks;
+        std::array<RenderPoint, 10> packHomes{};
+        void PreparePacks();
+        RenderPoint PackPosition(int pack, int member) const;
+        bool DecidePack(Lena::Person& person);
+        void UpdateBleeding(float dt);
+        void WriteFauna(std::ostream& out) const;
+        bool ReadFauna(std::istream& in, std::map<Actor::Id, Bleeding>& result) const;
     };
 } // namespace Arcana

@@ -232,7 +232,10 @@ namespace Arcana
         {
             maximum[species.Text(0)] = static_cast<float>(species.Number(1));
         }
+        maximum["goat"] = maximum.at("wolf");
+        maximum["moon_wolf"] = maximum.at("boar_beast");
         PrepareEcology();
+        PreparePacks();
         std::map<std::string, RenderPoint> positions = {{"player", world.canal},
                                                         {"serdin_01", {-79, -34}},
                                                         {"bran_01", forge},
@@ -244,9 +247,12 @@ namespace Arcana
                                                         {"wolf_01", wildlifeSpawns.back()}};
         auto add = [&](bp::native::Entity entity, RenderPoint position, Role role, int village)
         {
-            Species type = entity.kind == "human"          ? Species::Human
-                           : entity.profile == "herbivore" ? Species::Deer
-                                                           : Species::Wolf;
+            Species type = entity.kind == "human"     ? Species::Human
+                           : entity.species == "goat" ? Species::Goat
+                           : entity.species == "deer" ? Species::Deer
+                           : entity.species == "wolf" || entity.species == "moon_wolf"
+                               ? Species::Wolf
+                               : Species::Boar;
             auto& p = world.Spawn(entity.id, Wide(entity.name), type, role, position);
             p.profile = entity.profile;
             p.speciesId = entity.species;
@@ -304,7 +310,18 @@ namespace Arcana
             int village = entity.kind != "human" || role == Role::Player ? -1
                           : entity.id == "isela_01"                      ? 1
                                                                          : StartingVillage;
-            auto id = add(entity, position->second, role, village);
+            auto definition = entity;
+            if (entity.id == "wolf_01")
+            {
+                definition.species = "goat";
+                definition.profile = "herbivore";
+                definition.kind = "animal";
+                definition.name = "산염소";
+                definition.health = maximum.at("goat");
+                definition.manaCurrent = definition.manaMax = 0;
+                scheduler->clear("wolf_01");
+            }
+            auto id = add(definition, position->second, role, village);
             if (role == Role::Player)
             {
                 world.playerId = id;
@@ -385,8 +402,24 @@ namespace Arcana
         {
             auto e = definitions.at("beast_01");
             e.id = "arcana:monster:" + std::to_string(i);
-            e.name = "흑아 멧돼지 " + std::to_string(i + 1);
-            const auto id = add(e, InitialMonsterSpawn(i), Role::Resident, -1);
+            const bool wolf = i >= 16 && i < 56;
+            e.name = (wolf ? "그늘 늑대 " : "흑아 멧돼지 ") + std::to_string(i + 1);
+            if (wolf)
+            {
+                e.species = "moon_wolf";
+                e.health = maximum.at("moon_wolf");
+            }
+            const auto id =
+                add(e,
+                    wolf ? PackPosition((i - 16) / 4, (i - 16) % 4) : InitialMonsterSpawn(i),
+                    Role::Resident,
+                    -1);
+            if (wolf)
+            {
+                auto* p = world.Find(id);
+                p->wolfPack = (i - 16) / 4;
+                wolfPacks[p->wolfPack].push_back(id);
+            }
             if (i < 16)
             {
                 roadPatrols[id] = static_cast<size_t>(i / 4);
@@ -397,12 +430,12 @@ namespace Arcana
             bp::native::Entity e;
             e.id = "arcana:deer:" + std::to_string(i);
             e.save = "demo";
-            e.species = "deer";
-            e.name = "사슴 " + std::to_string(i + 1);
+            e.species = i < 14 ? "deer" : "goat";
+            e.name = std::string(i < 14 ? "사슴 " : "염소 ") + std::to_string(i + 1);
             e.kind = "animal";
             e.profile = "herbivore";
             e.region = e.homeRegion = "north_forest";
-            e.health = maximum.at("deer");
+            e.health = maximum.at(e.species);
             const int village = Location(wildlifeSpawns[i], 1e9f);
             e.region = e.homeRegion = Villages()[village].region;
             add(e, wildlifeSpawns[i], Role::Resident, -1);
@@ -437,6 +470,7 @@ namespace Arcana
             }
         }
         AssignHomes();
+        SetupLostHouse();
         world.RebuildIndex();
         world.Log(L"아르카나 : ARCANA — 중앙 도시와 네 마을. 소식은 사람의 발로 전해진다.",
                   Lena::MessageKind::Simulation);
@@ -464,6 +498,18 @@ namespace Arcana
         {
             return;
         }
+        if (DecidePack(p))
+        {
+            return;
+        }
+        if (DecideLostHouse(p))
+        {
+            return;
+        }
+        if (DecideMiniQuest(p))
+        {
+            return;
+        }
         Host host;
         auto offer = [&](Action action, Person* target, double utility)
         {
@@ -488,7 +534,7 @@ namespace Arcana
         {
             offer(Action::Work, nullptr, 25);
         }
-        if (s.food >= 1 || p.species == Species::Deer && world.town.plants > 0)
+        if (s.food >= 1 || Herbivore(p.species) && world.town.plants > 0)
         {
             offer(Action::Eat, nullptr, s.hunger > 40 ? s.hunger + 15 : -100);
         }
@@ -582,7 +628,7 @@ namespace Arcana
             float distance = Distance(p.Position(), other->Position());
             if (other->state.dead)
             {
-                if (p.species == Species::Wolf && other->state.corpseFood > 0 && s.hunger > 40)
+                if (p.beast && other->state.corpseFood > 0 && s.hunger > 40)
                 {
                     offer(Action::Eat, other, s.hunger + 30);
                 }
@@ -601,8 +647,8 @@ namespace Arcana
                 }
                 else
                 {
-                    bool fight = p.role == Role::Guard || p.role == Role::Bandit ||
-                                 p.species == Species::Wolf && s.health > 20;
+                    bool fight =
+                        p.role == Role::Guard || p.role == Role::Bandit || p.beast && s.health > 20;
                     offer(fight ? Action::Attack : Action::Flee, other, 200);
                 }
             }
@@ -618,9 +664,8 @@ namespace Arcana
                     emergency = true;
                 }
             }
-            if (p.species == Species::Wolf && s.hunger > 65 &&
-                (other->species == Species::Deer ||
-                 p.beast && leave && other->species == Species::Human))
+            if (p.beast && s.hunger > 65 &&
+                (Herbivore(other->species) || p.beast && leave && other->species == Species::Human))
             {
                 offer(Action::Hunt, other, s.hunger + 10 - distance);
             }
@@ -628,8 +673,8 @@ namespace Arcana
             {
                 offer(Action::Attack, other, 110);
             }
-            if (p.species == Species::Deer &&
-                ((other->species == Species::Wolf && distance < 5) ||
+            if (Herbivore(p.species) &&
+                ((other->beast && distance < 5) ||
                  (other->species == Species::Human && other->state.action == Action::Hunt &&
                   other->state.target == p.GetId() && distance < 7)))
             {
@@ -699,7 +744,9 @@ namespace Arcana
         Profiler::Gauge("combat.target_selected", SelectedTarget() ? 1 : 0);
         attackSeconds = std::max(0.f, attackSeconds - dt);
         UpdateProjectiles(dt);
+        UpdateBleeding(dt);
         UpdateExpansion(dt);
+        UpdateMiniQuests(dt);
         fireSeconds = std::max(0.f, fireSeconds - dt);
         pulse -= dt;
         if (pulse > 0)
@@ -707,6 +754,7 @@ namespace Arcana
             return;
         }
         pulse = 1;
+        UpdateLostHouse();
         int reports = 0;
         for (const auto& fact : world.facts)
         {
@@ -746,7 +794,7 @@ namespace Arcana
         static const char* steps[] = {"p1", "p2", "s1", "f1", "f2", "f3", "k1"};
         if (progress.step >= 7)
         {
-            return L"첫 장 완료 · 숲과 벨하임 탐험 / 다음 장: 사라진 가문의 기록 (미구현)";
+            return LostHouseObjective();
         }
         return objectives.at(steps[progress.step]) +
                (progress.step == 5 ? L" — 대장간에서 [F]" : L" — 현장에서 [E]");
@@ -756,6 +804,14 @@ namespace Arcana
     {
         Profiler::Scope scope("arcana.interaction");
         if (AbsorbRemnant())
+        {
+            return;
+        }
+        if (progress.step >= 7 && InteractLostHouse())
+        {
+            return;
+        }
+        if (InteractMiniQuest())
         {
             return;
         }
@@ -816,8 +872,9 @@ namespace Arcana
         if (progress.step == 6 && Near(outpost))
         {
             ++progress.step;
-            world.Log(L"기사단 기록과 은빛 문장이 일치한다. 누군가 이 가문의 흔적을 추적하고 있다.",
-                      Lena::MessageKind::Quest);
+            world.Log(
+                L"기사단 기록과 은빛 문장이 일치한다. 말소된 가문의 장부 사본은 아르센·카르딘·엘리시아에 흩어져 있다. 먼저 아르센 기록상 레미를 찾아가자. [J] 퀘스트 확인",
+                Lena::MessageKind::Quest);
             return;
         }
         if (progress.step == 2 && serdin && serdin->state.dead && Near(serdin->Position()))
@@ -1141,7 +1198,7 @@ namespace Arcana
         state.manaCurrent = std::min(state.manaMax, state.manaCurrent + dt * 2);
     }
 
-    void Module::Hit(Lena::Person& attacker, Lena::Person& victim)
+    void Module::Hit(Lena::Person& attacker, Lena::Person& victim, bool direct)
     {
         if (attacker.GetId() == world.playerId && victim.beast)
         {
@@ -1150,6 +1207,22 @@ namespace Arcana
         }
         if (victim.state.health <= 0)
         {
+            if (victim.wolfPack >= 0)
+            {
+                for (auto id : wolfPacks[victim.wolfPack])
+                {
+                    if (auto* member = world.Find(id))
+                    {
+                        member->state.decision = 0;
+                    }
+                }
+            }
+            if (direct)
+            {
+                progress.bleeding.erase(victim.GetId());
+            }
+            RecordDeath(victim);
+            MiniQuestDeath(victim);
             victim.state.deathMinute = world.minutes;
             scheduler->clear(victim.key);
             int local = Location(victim.Position());
@@ -1158,6 +1231,16 @@ namespace Arcana
                 auto& town = Town(local);
                 town.morale = std::max(0.0, town.morale - 2);
             }
+        }
+        else if (direct && attacker.GetId() != victim.GetId() && attacker.beast &&
+                 attacker.species == Lena::Species::Wolf)
+        {
+            auto& effect = progress.bleeding[victim.GetId()];
+            effect.source = attacker.GetId();
+            effect.sourceGeneration = attacker.state.generation;
+            effect.victimGeneration = victim.state.generation;
+            effect.remaining = 6;
+            Profiler::Count("combat.bleeding_applied");
         }
     }
 
@@ -1171,6 +1254,12 @@ namespace Arcana
         if (statistics)
         {
             snapshot.metrics["arcana.quest_step"] = progress.step;
+            snapshot.metrics["quest.mini.live_count"] =
+                static_cast<double>(progress.miniQuests.quests.size());
+            snapshot.metrics["quest.act2.stage"] = static_cast<int>(progress.lostHouse.stage);
+            snapshot.metrics["quest.act2.records_mask"] = progress.lostHouse.records;
+            snapshot.metrics["quest.act2.encounter_size"] =
+                static_cast<double>(progress.lostHouse.enemies.size());
             snapshot.metrics["arcana.combustion_known"] = progress.combustion ? 1 : 0;
             snapshot.metrics["arcana.territory_disturbance"] = progress.disturbance;
             snapshot.metrics["arcana.knight_dispatched"] = progress.dispatched ? 1 : 0;
@@ -1181,6 +1270,7 @@ namespace Arcana
             snapshot.metrics["arcana.monster_capacity"] = 100;
             int wildlifeNear = 0, wildlifeMiddle = 0, wildlifeDeep = 0;
             int monstersNear = 0, monstersMiddle = 0, monstersDeep = 0;
+            int deer = 0, goats = 0, boars = 0, wolves = 0;
             std::array<int, 4> roadMonsters{};
             for (auto id : world.people)
             {
@@ -1190,6 +1280,10 @@ namespace Arcana
                     continue;
                 }
                 const float distance = VillageClearance(p->Position());
+                deer += p->species == Lena::Species::Deer;
+                goats += p->species == Lena::Species::Goat;
+                boars += p->species == Lena::Species::Boar;
+                wolves += p->species == Lena::Species::Wolf;
                 if (p->beast)
                 {
                     const auto patrol = roadPatrols.find(p->GetId());
@@ -1216,6 +1310,12 @@ namespace Arcana
                 }
             }
             snapshot.metrics["ecology.wildlife_near_village"] = wildlifeNear;
+            snapshot.metrics["fauna.deer_alive"] = deer;
+            snapshot.metrics["fauna.goats_alive"] = goats;
+            snapshot.metrics["fauna.boars_alive"] = boars;
+            snapshot.metrics["fauna.wolves_alive"] = wolves;
+            snapshot.metrics["combat.bleeding_active"] =
+                static_cast<double>(progress.bleeding.size());
             snapshot.metrics["ecology.wildlife_forest"] = wildlifeMiddle;
             snapshot.metrics["ecology.wildlife_deep_forest"] = wildlifeDeep;
             snapshot.metrics["ecology.monsters_near_village"] = monstersNear;
@@ -1251,6 +1351,7 @@ namespace Arcana
                 entry.settlementId = p->settlement >= 0 ? Villages()[p->settlement].id : "";
                 entry.metrics["physical_village"] = Location(p->Position());
                 entry.metrics["indoors"] = p->indoors ? 1 : 0;
+                entry.metrics["mini_quest_marker"] = MiniQuestMarker(*p);
                 entry.metrics["returning_home"] = p->returningHome ? 1 : 0;
                 entry.metrics["household"] = p->household;
                 entry.metrics["home_x"] = p->home.x;
@@ -1282,6 +1383,10 @@ namespace Arcana
                 entry.metrics["travel_destination"] = p->state.travelTown;
                 entry.metrics["known_rumors"] = static_cast<double>(p->state.known.size());
                 entry.metrics["generation"] = p->state.generation;
+                entry.metrics["wolf_pack"] = p->wolfPack;
+                const auto bleeding = progress.bleeding.find(p->GetId());
+                entry.metrics["bleeding_seconds"] =
+                    bleeding == progress.bleeding.end() ? 0 : bleeding->second.remaining;
                 entry.metrics["respawn_remaining_seconds"] =
                     p->beast && p->state.dead
                         ? std::max(0.0, 5 - (world.minutes - p->state.deathMinute) * 60)
@@ -1296,7 +1401,7 @@ namespace Arcana
 
     void Module::Write(std::ostream& out) const
     {
-        out << "ARCANA_PROGRESS_3 " << progress.step << ' ' << progress.combustion << ' '
+        out << "ARCANA_PROGRESS_6 " << progress.step << ' ' << progress.combustion << ' '
             << progress.dispatched << ' ' << progress.boarKills << ' ' << progress.disturbance
             << ' ' << progress.dispatchPosition.x << ' ' << progress.dispatchPosition.y << ' '
             << progress.respawnSequence << ' ' << progress.lastEconomy << '\n';
@@ -1323,6 +1428,9 @@ namespace Arcana
                 << '\n';
         }
         WriteEvents(out);
+        WriteLostHouse(out);
+        WriteMiniQuests(out);
+        WriteFauna(out);
     }
 
     bool Module::Read(std::istream& in, Progress& result, double minutes, bool legacyLayout) const
@@ -1345,8 +1453,11 @@ namespace Arcana
         in >> tag >> result.step >> result.combustion >> result.dispatched >> result.boarKills >>
             result.disturbance >> result.dispatchPosition.x >> result.dispatchPosition.y >>
             result.respawnSequence >> result.lastEconomy;
-        if (!in || (tag != "ARCANA_PROGRESS_2" && tag != "ARCANA_PROGRESS_3") || result.step < 0 ||
-            result.step > 7 || result.combustion != (result.step >= 6) ||
+        if (!in ||
+            (tag != "ARCANA_PROGRESS_2" && tag != "ARCANA_PROGRESS_3" &&
+             tag != "ARCANA_PROGRESS_4" && tag != "ARCANA_PROGRESS_5" &&
+             tag != "ARCANA_PROGRESS_6") ||
+            result.step < 0 || result.step > 7 || result.combustion != (result.step >= 6) ||
             result.boarKills > 1000000 || !std::isfinite(result.disturbance) ||
             result.disturbance < 0 || result.disturbance > 100 ||
             !restorePosition(result.dispatchPosition) || !std::isfinite(result.lastEconomy) ||
@@ -1416,13 +1527,37 @@ namespace Arcana
                 !std::isfinite(a.startedSeconds) || !std::isfinite(a.minimumEndSeconds) ||
                 !std::isfinite(a.cooldownUntilSeconds) || a.startedSeconds < 0 ||
                 a.startedSeconds > minutes * 60 || a.minimumEndSeconds < a.startedSeconds ||
-                a.cooldownUntilSeconds < 0 || !content.profiles.at(p->profile).at(a.node).enabled ||
+                a.cooldownUntilSeconds < 0 ||
+                (!content.profiles.at(p->profile).at(a.node).enabled &&
+                 !(tag != "ARCANA_PROGRESS_6" && p->key == "wolf_01")) ||
                 !result.actions.emplace(id, a).second)
             {
                 return false;
             }
         }
-        return tag != "ARCANA_PROGRESS_3" || ReadEvents(in, result.events);
+        if (tag != "ARCANA_PROGRESS_2" && !ReadEvents(in, result.events))
+        {
+            return false;
+        }
+        result.lostHouse = {};
+        result.miniQuests = {};
+        result.bleeding.clear();
+        if (tag != "ARCANA_PROGRESS_6")
+        {
+            result.actions.erase("wolf_01");
+        }
+        if ((tag == "ARCANA_PROGRESS_4" || tag == "ARCANA_PROGRESS_5" ||
+             tag == "ARCANA_PROGRESS_6") &&
+            !ReadLostHouse(in, result.lostHouse, result.step))
+        {
+            return false;
+        }
+        if ((tag == "ARCANA_PROGRESS_5" || tag == "ARCANA_PROGRESS_6") &&
+            !ReadMiniQuests(in, result.miniQuests))
+        {
+            return false;
+        }
+        return tag != "ARCANA_PROGRESS_6" || ReadFauna(in, result.bleeding);
     }
 
     void Module::Restore(Progress value)

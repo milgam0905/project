@@ -79,8 +79,8 @@ namespace Arcana
         for (auto id : world.people)
         {
             auto* p = world.Find(id);
-            if (p && p->beast && !p->state.dead && !p->state.surrendered && p->state.health > 20 &&
-                !e.assignments.count(id))
+            if (p && p->beast && p->wolfPack < 0 && !p->state.dead && !p->state.surrendered &&
+                p->state.health > 20 && !e.assignments.count(id) && !LostHouseEnemy(*p))
             {
                 pack.push_back(p);
             }
@@ -258,8 +258,8 @@ namespace Arcana
                 continue;
             }
             ++residents;
-            if (!hunter && p->role == Role::Resident && !p->courier && p->household >= 0 &&
-                p->key.compare(0, 7, "arcana:") == 0 && p->state.health > 60 &&
+            if (!hunter && !MiniQuestDuty(*p) && p->role == Role::Resident && !p->courier &&
+                p->household >= 0 && p->key.compare(0, 7, "arcana:") == 0 && p->state.health > 60 &&
                 p->state.hunger < 80 && p->state.thirst < 80 && p->state.fatigue < 80 &&
                 p->state.threatSeconds <= 0 && !p->state.detained && !p->state.surrendered &&
                 !e.assignments.count(id) && Location(p->Position()) == village)
@@ -277,7 +277,7 @@ namespace Arcana
         for (auto id : world.people)
         {
             auto* p = world.Find(id);
-            if (!p || p->species != Species::Deer || p->state.dead)
+            if (!p || !Herbivore(p->species) || p->state.dead)
             {
                 continue;
             }
@@ -710,7 +710,7 @@ namespace Arcana
                 (a.duty == EventDuty::Messenger &&
                  (p->species != Lena::Species::Human || e.raidVillage < 0)) ||
                 (a.duty == EventDuty::Hunter && (p->species != Lena::Species::Human || !target ||
-                                                 target->species != Lena::Species::Deer)))
+                                                 !Lena::Herbivore(target->species))))
             {
                 return false;
             }

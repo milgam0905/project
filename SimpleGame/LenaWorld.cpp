@@ -850,15 +850,22 @@ namespace Lena
         }
         // This opening has no confirmed human execution mandate. Resentment alone never enables
         // Kill.
-        return a.species == Species::Wolf && b.species == Species::Deer && a.state.hunger >= 70 &&
-               a.state.action == Action::Hunt && a.state.held >= 2;
+        return (a.species == Species::Wolf || a.species == Species::Boar) && Herbivore(b.species) &&
+               a.state.hunger >= 70 && a.state.action == Action::Hunt && a.state.held >= 2;
     }
 
-    void World::Damage(Person& a, Person& b, float amount, bool intentional)
+    void World::Damage(Person& a,
+                       Person& b,
+                       float amount,
+                       bool intentional,
+                       bool periodic,
+                       unsigned sourceGeneration)
     {
         Profiler::Scope scope("lena.damage_transaction");
-        if (a.state.dead || b.state.dead || (&a != &b && (a.indoors || b.indoors)) ||
-            (&a != &b && (a.state.surrendered || b.state.surrendered && Civilian(a))))
+        if ((!periodic && a.state.dead) || b.state.dead ||
+            (!periodic && (&a != &b && (a.indoors || b.indoors))) ||
+            (!periodic &&
+             (&a != &b && (a.state.surrendered || b.state.surrendered && Civilian(a)))))
         {
             return;
         }
@@ -867,20 +874,25 @@ namespace Lena
             return;
         }
         bool newAssault = b.state.aggressor != a.GetId() || b.state.threatSeconds <= 0;
-        bool crime = &a != &b && Human(a) && Human(b) && b.role != Role::Bandit &&
+        bool crime = !periodic && &a != &b && Human(a) && Human(b) && b.role != Role::Bandit &&
                      !(a.state.aggressor == b.GetId() && a.state.threatSeconds > 0);
-        b.state.aggressor = a.GetId();
-        b.state.threatSeconds = 14;
+        if (!periodic)
+        {
+            b.state.aggressor = a.GetId();
+            b.state.threatSeconds = 14;
+        }
         b.state.fear = Clamp(b.state.fear + amount);
         b.state.anger = Clamp(b.state.anger + amount);
-        b.state.health = std::max(
-            0.f, b.state.health - (b.state.action == Action::Defend ? amount * .5f : amount));
+        b.state.health =
+            std::max(0.f,
+                     b.state.health -
+                         (!periodic && b.state.action == Action::Defend ? amount * .5f : amount));
         b.state.decision = 0;
         Profiler::Count("lena.hits");
         const bool died = b.state.health <= 0;
         if (arcana)
         {
-            arcana->Hit(a, b);
+            arcana->Hit(a, b, !periodic);
         }
         if (died || newAssault)
         {
@@ -891,7 +903,7 @@ namespace Lena
             fact.minute = minutes;
             fact.position = b.Position();
             fact.death = died;
-            fact.actorGeneration = a.state.generation;
+            fact.actorGeneration = sourceGeneration == ~0u ? a.state.generation : sourceGeneration;
             fact.victimGeneration = b.state.generation;
             fact.intentional = intentional;
             fact.crime = crime;
@@ -907,7 +919,9 @@ namespace Lena
         b.state.target = 0;
         b.state.report = 0;
         b.path.clear();
-        b.state.corpseFood = b.species == Species::Deer ? 24 : b.species == Species::Wolf ? 10 : 0;
+        b.state.corpseFood = Herbivore(b.species)                                       ? 24
+                             : b.species == Species::Wolf || b.species == Species::Boar ? 10
+                                                                                        : 0;
         // The Actor becomes the corpse container; inventory is not copied or spawned twice.
         if (!arcana && b.settlement == 0)
         {
@@ -918,7 +932,8 @@ namespace Lena
             gameOver = true;
         }
         Log(b.displayName + L" 사망 — " +
-                (&a == &b
+                (periodic ? a.displayName + L"의 공격으로 인한 출혈"
+                 : &a == &b
                      ? L"누적된 결핍과 노출"
                      : a.displayName + (intentional ? L"의 사냥 마무리" : L"의 공격으로 치명상")),
             b.GetId() == playerId ? MessageKind::Notice : MessageKind::Simulation);
@@ -1143,11 +1158,11 @@ namespace Lena
         {
             target = nullptr;
         }
-        float speed = arcana && p.species == Species::Human && s.action == Action::Hunt ? 4.4f
-                      : p.beast                                                         ? 1.4f
-                      : p.species == Species::Deer                                      ? 3.8f
-                      : p.species == Species::Wolf                                      ? 3.5f
-                                                                                        : 2.4f;
+        float speed = arcana                       ? arcana->MovementSpeed(p)
+                      : p.beast                    ? 1.4f
+                      : p.species == Species::Deer ? 3.8f
+                      : p.species == Species::Wolf ? 3.5f
+                                                   : 2.4f;
         auto approach = [&](RenderPoint point)
         {
             return Move(p, point, speed * dt);
@@ -1180,11 +1195,12 @@ namespace Lena
             Damage(p,
                    *target,
                    kill                         ? 100.f
+                   : arcana                     ? arcana->AttackDamage(p)
                    : Guard(p)                   ? 18.f
                    : p.species == Species::Deer ? 10.f
                                                 : 14.f,
                    kill);
-            s.cooldown = 1.2f;
+            s.cooldown = arcana ? arcana->AttackCooldown(p) : 1.2f;
             break;
         }
         case Action::Flee:
@@ -1206,7 +1222,7 @@ namespace Lena
             break;
         }
         case Action::Eat:
-            if (p.species == Species::Wolf)
+            if (p.species == Species::Wolf || p.species == Species::Boar)
             {
                 if (!target || !target->state.dead || target->state.corpseFood <= 0)
                 {
@@ -1222,7 +1238,7 @@ namespace Lena
                 target->state.corpseFood -= amount;
                 s.hunger = Clamp(s.hunger - amount * 4);
             }
-            else if (p.species == Species::Deer)
+            else if (Herbivore(p.species))
             {
                 double amount = std::min(town.plants, static_cast<double>(dt));
                 town.plants -= amount;
@@ -2326,6 +2342,30 @@ namespace Lena
         {
             return false;
         }
+        for (const auto& pair : arcanaProgress.bleeding)
+        {
+            const auto index = static_cast<size_t>(
+                std::find(people.begin(), people.end(), pair.first) - people.begin());
+            if (index >= states.size() || states[index].dead ||
+                pair.second.victimGeneration != states[index].generation ||
+                pair.second.sourceGeneration > savedGeneration(pair.second.source))
+            {
+                return false;
+            }
+        }
+        for (const auto& enemy : arcanaProgress.lostHouse.enemies)
+        {
+            const auto index = static_cast<size_t>(
+                std::find(people.begin(), people.end(), enemy.id) - people.begin());
+            if (index >= states.size() || enemy.generation > states[index].generation ||
+                (enemy.defeated && !deathVictims.count({enemy.id, enemy.generation})) ||
+                (!enemy.defeated &&
+                 (enemy.generation != states[index].generation || states[index].dead)) ||
+                (!enemy.defeated && arcanaProgress.events.assignments.count(enemy.id)))
+            {
+                return false;
+            }
+        }
         for (const auto& remnant : arcanaProgress.remnants)
         {
             if (!deathVictims.count({remnant.slot, remnant.generation}) ||
@@ -2435,6 +2475,7 @@ namespace Lena
         {
             arcana->Restore(std::move(arcanaProgress));
             arcana->RestoreHabitats();
+            arcana->RestoreFauna();
         }
         messages.clear();
         pulse = 0;

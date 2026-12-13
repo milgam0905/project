@@ -438,7 +438,7 @@ bool Lena::World::ArcanaSelfTest()
     world.Player().SetPosition(originalPosition);
     auto snapshot = world.Capture(false);
     check(world.Population(Species::Human) == Arcana::TotalResidents() &&
-              world.Population(Species::Deer) == 28 &&
+              world.Population(Species::Deer) == 14 && world.Population(Species::Goat) == 15 &&
               world.people.size() == static_cast<size_t>(Arcana::TotalResidents() + 130) &&
               snapshot.settlements.size() == 5,
           "central_city_and_four_distinct_villages");
@@ -787,6 +787,9 @@ bool Lena::World::ArcanaSelfTest()
     DeleteFileW(file);
     DeleteFileW((std::wstring(file) + L".tmp").c_str());
     check(ArcanaEventSelfTest(), "village_event_regressions");
+    check(ArcanaLostHouseSelfTest(), "lost_house_act_two_regressions");
+    check(ArcanaMiniQuestSelfTest(), "village_mini_quest_regressions");
+    check(ArcanaFaunaSelfTest(), "fauna_pack_and_bleeding_regressions");
     std::cout << "[ArcanaCheck] failures=" << failed << '\n';
     return failed == 0;
 }
@@ -1005,8 +1008,8 @@ bool Lena::World::ArcanaEventSelfTest()
               "invalid_event_village_rejected");
     }
     std::string legacy = snapshot.str();
-    legacy.replace(legacy.find("ARCANA_PROGRESS_3"),
-                   std::string("ARCANA_PROGRESS_3").size(),
+    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
+                   std::string("ARCANA_PROGRESS_6").size(),
                    "ARCANA_PROGRESS_2");
     const auto extension = legacy.find("ARCANA_EVENTS_1");
     legacy.erase(extension);
@@ -1062,5 +1065,616 @@ bool Lena::World::ArcanaEventSelfTest()
           "hunter_delivers_food_only_on_physical_return");
     world.arcana->Update(1);
     check(world.town.food == stockBefore + 12, "completed_hunt_cannot_duplicate_food");
+    return failed == 0;
+}
+
+bool Lena::World::ArcanaLostHouseSelfTest()
+{
+    using Arcana::LostHouseStage;
+    int failed = 0;
+    auto check = [&](bool condition, const char* name)
+    {
+        std::cout << "[LostHouseCheck] " << (condition ? "PASS " : "FAIL ") << name << '\n';
+        failed += condition ? 0 : 1;
+    };
+    World world(true);
+    const auto population = world.people.size();
+    auto progress = world.arcana->State();
+    progress.step = 7;
+    progress.combustion = true;
+    progress.events.nextRaid = 600;
+    progress.events.nextHunt.fill(600);
+    world.arcana->Restore(progress);
+    auto find = [&](const char* key) -> Person*
+    {
+        for (auto id : world.people)
+        {
+            auto* p = world.Find(id);
+            if (p && p->key == key)
+            {
+                return p;
+            }
+        }
+        return nullptr;
+    };
+    auto visit = [&](size_t site)
+    {
+        world.Player().SetPosition(world.arcana->RecordPosition(site));
+        world.Interact();
+    };
+    auto talk = [&](const char* key, size_t site)
+    {
+        auto* p = find(key);
+        if (!p)
+        {
+            check(false, "required_record_contact");
+            return;
+        }
+        p->indoors = false;
+        p->SetVisible(true);
+        p->SetPosition(world.arcana->RecordPosition(site));
+        world.Player().SetPosition(p->Position());
+        world.Interact();
+    };
+    bool accessible = true;
+    for (size_t site = 0; site < Arcana::RecordSites().size(); ++site)
+    {
+        accessible = accessible && world.Walkable(world.arcana->RecordPosition(site));
+    }
+    check(accessible && world.arcana->QuestSite() == 0, "act_two_starts_at_connected_arsen_site");
+    visit(6);
+    check(world.arcana->State().lostHouse.stage == LostHouseStage::ArsenContact &&
+              world.arcana->State().lostHouse.records == 0,
+          "central_archive_cannot_skip_village_records");
+    auto* remi = find("arcana:arsen:resident:4");
+    if (!remi)
+    {
+        check(false, "arsen_contact_exists");
+        return false;
+    }
+    remi->indoors = false;
+    world.Damage(world.Player(), *remi, 1000);
+    visit(0);
+    check(remi->state.dead && world.arcana->State().lostHouse.stage == LostHouseStage::ArsenLedger,
+          "dead_contact_leaves_physical_note_without_resurrection");
+    visit(0);
+    visit(0);
+    check(world.arcana->State().lostHouse.records == 1 &&
+              world.arcana->State().lostHouse.stage == LostHouseStage::KardinContact,
+          "arsen_record_collected_once_before_kardin");
+    if (auto* contact = find("arcana:kardin:resident:4"))
+    {
+        contact->indoors = true;
+        contact->SetVisible(false);
+        contact->SetPosition(contact->home);
+        world.Decide(*contact);
+        world.arcana->ManageHousing(*contact, 1.f / 60);
+        check(!contact->indoors && contact->state.action == Action::Work &&
+                  Distance(contact->Position(), contact->home) < .001f,
+              "active_record_contact_leaves_home_without_teleport");
+    }
+    talk("arcana:kardin:resident:4", 1);
+    visit(2);
+    check(world.arcana->State().lostHouse.stage == LostHouseStage::CaravanBattle &&
+              world.arcana->State().lostHouse.records == 1,
+          "caravan_record_is_locked_by_combat");
+    std::map<Actor::Id, RenderPoint> before;
+    for (auto id : world.people)
+    {
+        before[id] = world.Find(id)->Position();
+    }
+    world.arcana->Update(1);
+    auto enemies = world.arcana->State().lostHouse.enemies;
+    bool noTeleport = world.people.size() == population && enemies.size() == 3;
+    for (const auto& enemy : enemies)
+    {
+        noTeleport =
+            noTeleport && Distance(before.at(enemy.id), world.Find(enemy.id)->Position()) < .001f;
+    }
+    check(noTeleport, "encounter_recruits_three_existing_actors_without_teleport");
+    if (enemies.size() != 3)
+    {
+        return false;
+    }
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p->beast && std::none_of(enemies.begin(),
+                                     enemies.end(),
+                                     [&](const Arcana::RecordEnemy& enemy)
+                                     {
+                                         return enemy.id == id;
+                                     }))
+        {
+            world.Damage(world.Player(), *p, 1000);
+            break;
+        }
+    }
+    check(std::none_of(world.arcana->State().lostHouse.enemies.begin(),
+                       world.arcana->State().lostHouse.enemies.end(),
+                       [](const Arcana::RecordEnemy& enemy)
+                       {
+                           return enemy.defeated;
+                       }),
+          "unrelated_monster_death_does_not_advance_encounter");
+    world.Damage(world.Player(), *world.Find(enemies[0].id), 1000);
+    const auto journal = world.arcana->QuestJournal();
+    check(world.arcana->State().lostHouse.enemies[0].defeated &&
+              world.arcana->State().lostHouse.stage == LostHouseStage::CaravanBattle &&
+              world.arcana->Objective().find(L"1/3") != std::wstring::npos && journal.size() >= 6,
+          "journal_reports_records_and_partial_combat_progress");
+
+    wchar_t directory[MAX_PATH]{}, file[MAX_PATH]{};
+    const auto length = GetTempPathW(MAX_PATH, directory);
+    if (!length || length >= MAX_PATH || !GetTempFileNameW(directory, L"a2q", 0, file))
+    {
+        check(false, "temporary_act_two_save_path");
+        return false;
+    }
+    check(world.Save(file), "save_mid_encounter");
+    World loaded(true);
+    check(loaded.Load(file) &&
+              loaded.arcana->State().lostHouse.stage == LostHouseStage::CaravanBattle &&
+              loaded.arcana->State().lostHouse.enemies.size() == 3 &&
+              loaded.arcana->State().lostHouse.enemies[0].defeated,
+          "load_preserves_record_and_generation_bound_combat_progress");
+    std::string saved;
+    {
+        std::ifstream input(file, std::ios::binary);
+        saved.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+    }
+    const auto extension = saved.find("ARCANA_LOST_HOUSE_1");
+    const auto firstEnemy = saved.find('\n', extension) + 1;
+    if (extension != std::string::npos && firstEnemy < saved.size())
+    {
+        auto corrupt = saved;
+        const auto lineEnd = corrupt.find('\n', firstEnemy);
+        corrupt.replace(firstEnemy, lineEnd - firstEnemy, std::to_string(enemies[0].id) + " 999 1");
+        {
+            std::ofstream output(file, std::ios::binary | std::ios::trunc);
+            output << corrupt;
+        }
+        const auto unchanged = loaded.Player().Position();
+        check(!loaded.Load(file) && Distance(loaded.Player().Position(), unchanged) < .001f &&
+                  loaded.arcana->State().lostHouse.enemies.size() == 3 &&
+                  loaded.arcana->State().lostHouse.enemies[0].generation == enemies[0].generation,
+              "invalid_quest_enemy_generation_rejected_atomically");
+    }
+    for (size_t i = 1; i < enemies.size(); ++i)
+    {
+        auto* helper = i == 2 ? find("leon_01") : nullptr;
+        if (helper && !helper->state.dead)
+        {
+            helper->indoors = false;
+            helper->SetVisible(true);
+            world.Damage(*helper, *world.Find(enemies[i].id), 1000);
+        }
+        else
+        {
+            world.Damage(world.Player(), *world.Find(enemies[i].id), 1000);
+        }
+    }
+    check(world.arcana->State().lostHouse.stage == LostHouseStage::CaravanLedger,
+          "player_and_npc_supported_defeats_unlock_caravan_record");
+    world.minutes += .1;
+    world.arcana->Update(1);
+    check(world.arcana->State().lostHouse.stage == LostHouseStage::CaravanLedger,
+          "replacement_generations_do_not_restart_finished_encounter");
+    visit(2);
+    talk("arcana:elysia_outpost:resident:4", 3);
+    check(world.arcana->State().lostHouse.records == 3 &&
+              world.arcana->State().lostHouse.stage == LostHouseStage::MemorialInspect,
+          "elysia_requires_kardin_transport_record");
+    visit(4);
+    world.arcana->Update(1);
+    enemies = world.arcana->State().lostHouse.enemies;
+    check(enemies.size() == 2, "memorial_investigation_starts_second_encounter");
+    for (const auto& enemy : enemies)
+    {
+        world.Damage(world.Player(), *world.Find(enemy.id), 1000);
+    }
+    visit(4);
+    check(world.arcana->State().lostHouse.records == 7 &&
+              world.arcana->State().lostHouse.stage == LostHouseStage::BelheimContact,
+          "three_village_records_unlock_central_city_visit");
+    talk("arcana:belheim:resident:4", 5);
+    visit(6);
+    visit(6);
+    check(world.arcana->State().lostHouse.stage == LostHouseStage::Complete &&
+              world.arcana->State().lostHouse.records == 7 && world.people.size() == population,
+          "central_archive_finishes_act_two_without_duplicate_rewards");
+    check(world.Save(file) && loaded.Load(file) &&
+              loaded.arcana->State().lostHouse.stage == LostHouseStage::Complete,
+          "completed_act_two_survives_full_save_load");
+    std::stringstream snapshot;
+    world.arcana->Write(snapshot);
+    auto invalidRecords = snapshot.str();
+    const auto recordTag = invalidRecords.find("ARCANA_LOST_HOUSE_1 11 7 0");
+    if (recordTag != std::string::npos)
+    {
+        invalidRecords.replace(recordTag,
+                               std::string("ARCANA_LOST_HOUSE_1 11 7 0").size(),
+                               "ARCANA_LOST_HOUSE_1 11 1 0");
+        std::stringstream invalid(invalidRecords);
+        Arcana::Progress rejected;
+        check(!world.arcana->Read(invalid, rejected, world.minutes),
+              "incomplete_records_cannot_claim_act_two_completion");
+    }
+    auto legacy = snapshot.str();
+    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
+                   std::string("ARCANA_PROGRESS_6").size(),
+                   "ARCANA_PROGRESS_3");
+    legacy.erase(legacy.find("ARCANA_LOST_HOUSE_1"));
+    std::stringstream oldSave(legacy);
+    Arcana::Progress migrated;
+    check(world.arcana->Read(oldSave, migrated, world.minutes) && migrated.step == 7 &&
+              migrated.lostHouse.stage == LostHouseStage::ArsenContact &&
+              migrated.lostHouse.records == 0,
+          "pre_act_two_save_enters_new_chapter_without_resetting_act_one");
+    DeleteFileW(file);
+    DeleteFileW((std::wstring(file) + L".tmp").c_str());
+    std::cout << "[LostHouseCheck] failures=" << failed << '\n';
+    return failed == 0;
+}
+
+bool Lena::World::ArcanaMiniQuestSelfTest()
+{
+    using Arcana::MiniQuestKind;
+    using Arcana::MiniQuestStatus;
+    int failed = 0;
+    auto check = [&](bool condition, const char* name)
+    {
+        std::cout << "[MiniQuestCheck] " << (condition ? "PASS " : "FAIL ") << name << '\n';
+        failed += condition ? 0 : 1;
+    };
+    check(Arcana::MiniQuestChance(0) < Arcana::MiniQuestChance(300) &&
+              Arcana::MiniQuestChance(300) < Arcana::MiniQuestChance(599),
+          "generation_probability_increases_with_wait");
+    World generated(true);
+    const auto population = generated.people.size();
+    auto setup = generated.arcana->State();
+    setup.events.nextRaid = 600;
+    setup.events.nextHunt.fill(600);
+    setup.miniQuests.waiting.fill(599);
+    generated.arcana->Restore(setup);
+    generated.arcana->Update(1);
+    check(generated.arcana->State().miniQuests.quests.size() == 5 &&
+              generated.arcana->QuestPageCount() == 1,
+          "ten_minutes_forces_one_offer_per_village_without_remote_journal_reveal");
+    bool markers = true;
+    for (const auto& q : generated.arcana->State().miniQuests.quests)
+    {
+        markers = markers && generated.arcana->MiniQuestMarker(*generated.Find(q.giver)) >= 2;
+    }
+    check(markers, "offered_quests_mark_their_npc");
+    setup = generated.arcana->State();
+    setup.towns[0] = generated.town;
+    setup.miniQuests.waiting.fill(599);
+    generated.arcana->Restore(setup);
+    generated.arcana->Update(1);
+    std::array<int, 5> perVillage{};
+    for (const auto& q : generated.arcana->State().miniQuests.quests)
+    {
+        ++perVillage[q.village];
+    }
+    check(std::all_of(perVillage.begin(),
+                      perVillage.end(),
+                      [](int count)
+                      {
+                          return count == 2;
+                      }),
+          "each_village_can_hold_two_quests");
+    generated.arcana->Update(60);
+    check(generated.arcana->State().miniQuests.quests.size() == 10 &&
+              generated.people.size() == population,
+          "full_boards_stop_generation_without_spawning_npcs");
+
+    World world(true);
+    auto find = [&](const char* key) -> Person*
+    {
+        for (auto id : world.people)
+        {
+            auto* p = world.Find(id);
+            if (p->key == key)
+            {
+                return p;
+            }
+        }
+        return nullptr;
+    };
+    auto* hunter = find("arcana:arsen:resident:6");
+    auto* sender = find("arcana:kardin:resident:6");
+    auto* addressee = find("arcana:elysia_outpost:resident:6");
+    auto* supplier = find("arcana:north_refuge:resident:6");
+    auto* recipient = find("arcana:belheim:resident:6");
+    if (!hunter || !sender || !addressee || !supplier || !recipient)
+    {
+        check(false, "mini_quest_fixture_npcs_exist");
+        return false;
+    }
+    auto fixture = world.arcana->State();
+    fixture.towns[0] = world.town;
+    fixture.events.nextRaid = 600;
+    fixture.events.nextHunt.fill(600);
+    fixture.miniQuests.nextId = 4;
+    fixture.miniQuests.quests = {
+        {1, 1, hunter->GetId(), 0, MiniQuestKind::Hunt, MiniQuestStatus::Offered, 0, 3, 12, false},
+        {2,
+         2,
+         sender->GetId(),
+         addressee->GetId(),
+         MiniQuestKind::Letter,
+         MiniQuestStatus::Offered,
+         0,
+         1,
+         8,
+         true},
+        {3,
+         4,
+         supplier->GetId(),
+         recipient->GetId(),
+         MiniQuestKind::Parcel,
+         MiniQuestStatus::Offered,
+         0,
+         1,
+         8,
+         true}};
+    for (auto& town : fixture.towns)
+    {
+        town.treasury = 100;
+    }
+    for (const auto& q : fixture.miniQuests.quests)
+    {
+        fixture.towns[q.village].treasury -= q.reward;
+    }
+    supplier->state.food = 2; // One additional meal is already reserved in the quest cargo.
+    world.arcana->Restore(fixture);
+    auto speak = [&](Person& p)
+    {
+        p.indoors = false;
+        p.SetVisible(true);
+        world.Player().SetPosition(p.Position());
+        world.Interact();
+    };
+    auto quest = [&](std::uint64_t id) -> const Arcana::MiniQuest*
+    {
+        for (const auto& q : world.arcana->State().miniQuests.quests)
+        {
+            if (q.id == id)
+            {
+                return &q;
+            }
+        }
+        return nullptr;
+    };
+    speak(*hunter);
+    const float coins = world.Player().state.coins;
+    int kills = 0;
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p->beast && !p->state.dead && kills < 3)
+        {
+            p->SetPosition(world.Safe({-32, -78}));
+            world.Damage(world.Player(), *p, 1000);
+            ++kills;
+        }
+    }
+    check(quest(1) && quest(1)->status == MiniQuestStatus::Ready && quest(1)->count == 3 &&
+              world.Player().state.coins == coins && world.arcana->MiniQuestMarker(*hunter) == 3,
+          "local_hunt_credits_require_acceptance_and_reward_waits_for_return");
+    speak(*hunter);
+    check(!quest(1) && world.Player().state.coins == coins + 12,
+          "hunt_return_pays_escrow_once_and_frees_slot");
+    speak(*hunter);
+    check(!quest(1) && world.Player().state.coins <= coins + 12,
+          "repeated_interaction_cannot_duplicate_reward");
+    speak(*sender);
+    world.Player().SetPosition(addressee->Position());
+    world.arcana->Update(1);
+    check(quest(2) && quest(2)->status == MiniQuestStatus::Active && quest(2)->cargo,
+          "proximity_alone_does_not_deliver_letter");
+    speak(*addressee);
+    check(quest(2) && quest(2)->status == MiniQuestStatus::Ready && !quest(2)->cargo,
+          "letter_requires_physical_recipient_interaction");
+    speak(*supplier);
+    const float food = recipient->state.food;
+    speak(*recipient);
+    check(quest(3) && quest(3)->status == MiniQuestStatus::Ready && !quest(3)->cargo &&
+              recipient->state.food == food + 1 && supplier->state.food == 2,
+          "parcel_transfers_reserved_food_once");
+    speak(*supplier);
+    fixture = world.arcana->State();
+    fixture.towns[0] = world.town;
+    fixture.miniQuests.nextId = 5;
+    fixture.miniQuests.quests.push_back({4,
+                                         4,
+                                         supplier->GetId(),
+                                         recipient->GetId(),
+                                         MiniQuestKind::Parcel,
+                                         MiniQuestStatus::Offered,
+                                         0,
+                                         1,
+                                         8,
+                                         true});
+    fixture.towns[4].treasury -= 8;
+    supplier->state.food -= 1;
+    world.arcana->Restore(fixture);
+    speak(*supplier);
+    const float playerFood = world.Player().state.food;
+    const double treasury = world.arcana->Town(4).treasury;
+    world.Damage(world.Player(), *supplier, 1000);
+    world.arcana->Update(1);
+    check(!quest(4) && supplier->state.dead && world.Player().state.food == playerFood + 1 &&
+              world.arcana->Town(4).treasury == treasury + 8,
+          "giver_death_cancels_without_losing_player_cargo_or_treasury_escrow");
+
+    wchar_t directory[MAX_PATH]{}, file[MAX_PATH]{};
+    const auto length = GetTempPathW(MAX_PATH, directory);
+    if (!length || length >= MAX_PATH || !GetTempFileNameW(directory, L"mnq", 0, file))
+    {
+        check(false, "temporary_mini_quest_save_path");
+        return false;
+    }
+    check(world.Save(file), "save_mini_quest_progress");
+    World loaded(true);
+    check(loaded.Load(file) && loaded.arcana->State().miniQuests.quests.size() == 1 &&
+              loaded.arcana->State().miniQuests.quests.front().status == MiniQuestStatus::Ready &&
+              loaded.arcana->QuestPageCount() == 2,
+          "full_save_load_preserves_reward_pending_delivery_and_journal_page");
+    std::stringstream snapshot;
+    world.arcana->Write(snapshot);
+    auto legacy = snapshot.str();
+    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
+                   std::string("ARCANA_PROGRESS_6").size(),
+                   "ARCANA_PROGRESS_4");
+    legacy.erase(legacy.find("ARCANA_MINI_QUESTS_1"));
+    std::stringstream oldSave(legacy);
+    Arcana::Progress migrated;
+    check(world.arcana->Read(oldSave, migrated, world.minutes) &&
+              migrated.miniQuests.quests.empty(),
+          "pre_mini_quest_progress_remains_readable");
+    DeleteFileW(file);
+    DeleteFileW((std::wstring(file) + L".tmp").c_str());
+    std::cout << "[MiniQuestCheck] failures=" << failed << '\n';
+    return failed == 0;
+}
+
+bool Lena::World::ArcanaFaunaSelfTest()
+{
+    int failed = 0;
+    auto check = [&](bool condition, const char* name)
+    {
+        std::cout << "[FaunaCheck] " << (condition ? "PASS " : "FAIL ") << name << '\n';
+        failed += condition ? 0 : 1;
+    };
+    World world(true);
+    std::array<std::vector<Person*>, 10> packs;
+    Person* boar = nullptr;
+    Person* goat = nullptr;
+    for (auto id : world.people)
+    {
+        auto* p = world.Find(id);
+        if (p->wolfPack >= 0)
+        {
+            packs[p->wolfPack].push_back(p);
+        }
+        if (p->species == Species::Boar)
+        {
+            boar = p;
+        }
+        if (p->species == Species::Goat)
+        {
+            goat = p;
+        }
+    }
+    check(world.Population(Species::Deer) == 14 && world.Population(Species::Goat) == 15 &&
+              world.Population(Species::Wolf) == 40 && world.Population(Species::Boar) == 60,
+          "four_species_preserve_wildlife_and_monster_totals");
+    bool grouped = true;
+    for (const auto& pack : packs)
+    {
+        grouped = grouped && pack.size() == 4;
+        for (auto* p : pack)
+        {
+            grouped = grouped && p->beast && world.Walkable(p->Position()) &&
+                      Distance(p->Position(), pack.front()->Position()) <= 7;
+        }
+    }
+    check(grouped, "ten_four_wolf_packs_spawn_together");
+    if (!grouped || !boar || !goat)
+    {
+        return false;
+    }
+    auto* wolf = packs[0][0];
+    check(world.arcana->MovementSpeed(*wolf) > world.arcana->MovementSpeed(*boar) &&
+              world.arcana->AttackDamage(*boar) > world.arcana->AttackDamage(*wolf),
+          "wolves_are_fast_and_boars_hit_harder");
+    const auto anchor = wolf->Position();
+    world.Player().SetPosition(world.Safe({anchor.x + 2, anchor.y}));
+    world.RebuildIndex();
+    for (auto* member : packs[0])
+    {
+        world.Decide(*member);
+    }
+    check(std::all_of(packs[0].begin(),
+                      packs[0].end(),
+                      [&](const Person* p)
+                      {
+                          return p->state.action == Action::Attack &&
+                                 p->state.target == world.playerId;
+                      }),
+          "cohesive_pack_shares_a_combat_target");
+    world.Damage(world.Player(), *packs[0][2], 1000);
+    world.Damage(world.Player(), *packs[0][3], 1000);
+    world.Decide(*wolf);
+    world.Decide(*packs[0][1]);
+    check(wolf->state.action != Action::Attack && packs[0][1]->state.action != Action::Attack,
+          "fewer_than_three_wolves_regroup_instead_of_solo_attacks");
+    world.Player().state.health = 100;
+    world.Damage(*wolf, world.Player(), 8);
+    world.arcana->Update(1);
+    check(std::abs(world.Player().state.health - 90) < .001f &&
+              world.arcana->BleedingNow(world.playerId),
+          "wolf_hit_adds_two_damage_per_second_bleeding");
+    world.arcana->Update(.4f);
+    world.Damage(*wolf, world.Player(), 8);
+    world.arcana->Update(.6f);
+    check(std::abs(world.Player().state.health - 80) < .001f &&
+              world.arcana->State().bleeding.size() == 1,
+          "repeated_bites_refresh_without_stacking_or_resetting_tick");
+    const auto originalGeneration = wolf->state.generation;
+    world.Damage(world.Player(), *wolf, 1000);
+    const float before = world.Player().state.health;
+    world.arcana->Update(1);
+    check(wolf->state.dead && std::abs(world.Player().state.health - (before - 2)) < .001f,
+          "bleeding_continues_after_attacking_wolf_dies");
+    world.minutes += .1;
+    world.arcana->Update(1);
+    check(wolf->state.generation > originalGeneration &&
+              world.arcana->State().bleeding.at(world.playerId).sourceGeneration ==
+                  originalGeneration,
+          "respawned_wolf_does_not_own_previous_generations_bleed");
+    const float selfHealth = wolf->state.health;
+    world.Damage(*wolf, *wolf, 1);
+    check(!world.arcana->BleedingNow(wolf->GetId()) && wolf->state.health == selfHealth - 1,
+          "starvation_or_self_damage_does_not_apply_wolf_bite_effect");
+    world.Decide(*goat);
+    check(goat->profile == "herbivore" && goat->state.action != Action::Attack &&
+              goat->state.action != Action::Hunt,
+          "goat_uses_herbivore_behavior");
+
+    wchar_t directory[MAX_PATH]{}, file[MAX_PATH]{};
+    const auto length = GetTempPathW(MAX_PATH, directory);
+    if (!length || length >= MAX_PATH || !GetTempFileNameW(directory, L"fna", 0, file))
+    {
+        check(false, "temporary_fauna_save_path");
+        return false;
+    }
+    check(world.Save(file), "save_active_bleeding");
+    World loaded(true);
+    check(loaded.Load(file) && loaded.arcana->BleedingNow(loaded.playerId),
+          "active_bleeding_survives_full_save_load");
+    loaded.Player().state.health = 1;
+    loaded.arcana->Update(1);
+    check(loaded.Player().state.dead && !loaded.facts.empty() &&
+              loaded.facts.back().actor == wolf->GetId() &&
+              loaded.facts.back().actorGeneration == originalGeneration &&
+              !loaded.arcana->BleedingNow(loaded.playerId),
+          "bleeding_death_records_original_attacker_generation_and_clears_status");
+    std::stringstream snapshot;
+    world.arcana->Write(snapshot);
+    auto legacy = snapshot.str();
+    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
+                   std::string("ARCANA_PROGRESS_6").size(),
+                   "ARCANA_PROGRESS_5");
+    legacy.erase(legacy.find("ARCANA_FAUNA_1"));
+    std::stringstream oldSave(legacy);
+    Arcana::Progress migrated;
+    check(world.arcana->Read(oldSave, migrated, world.minutes) && migrated.bleeding.empty(),
+          "pre_fauna_progress_remains_readable");
+    DeleteFileW(file);
+    DeleteFileW((std::wstring(file) + L".tmp").c_str());
+    std::cout << "[FaunaCheck] failures=" << failed << '\n';
     return failed == 0;
 }

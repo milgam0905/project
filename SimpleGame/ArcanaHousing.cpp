@@ -144,7 +144,7 @@ namespace Arcana
 
     bool Module::WorkDue(const Lena::Person& p) const
     {
-        if (p.role == Lena::Role::Guard ||
+        if (LostHouseContact(p) || MiniQuestDuty(p) || p.role == Lena::Role::Guard ||
             (p.key == "bran_01" && progress.step >= 3 && progress.step <= 5))
         {
             return true;
@@ -168,8 +168,8 @@ namespace Arcana
         }
         if (p.species != Species::Human || p.role == Role::Player || p.household < 0 ||
             p.state.detained || p.state.surrendered || p.state.threatSeconds > 0 ||
-            p.outdoorVisitSeconds > 0 || p.key == "serdin_01" ||
-            (p.key == "bran_01" && progress.step >= 3 && progress.step <= 5))
+            p.outdoorVisitSeconds > 0 || p.key == "serdin_01" || LostHouseContact(p) ||
+            MiniQuestDuty(p) || (p.key == "bran_01" && progress.step >= 3 && progress.step <= 5))
         {
             return false;
         }

@@ -11,6 +11,7 @@
 #include <cctype>
 #include <iterator>
 #include <chrono>
+#include <initializer_list>
 
 namespace
 {
@@ -23,7 +24,7 @@ namespace
         L"NPC 우클릭    공격 대상 지정 / 빈 땅 우클릭    지정 해제",
         L"E    대화 · 조사 · 유품 획득 · 잔류 마력 흡수",
         L"F    화염 마법 / Q    대장간에서 휴식 / V    보유 식량 먹기",
-        L"J    진행 중인 퀘스트 / H    일시정지 · 조작 안내",
+        L"J    퀘스트 창 (Q/E 페이지 전환) / H    일시정지 · 조작 안내",
         L"K    저장 / L    불러오기 / R    새 게임"};
 
     const wchar_t* const OpeningStory[] = {
@@ -80,6 +81,7 @@ struct LenaGame::Impl
     };
     OpeningPage openingPage = OpeningPage::Controls;
     bool questOpen = false;
+    size_t questPage = 0;
     float time = 0;
     Point camera = WorldGeometry::Project(world.canal);
     GLuint grass = 0, dirt = 0, stone = 0;
@@ -275,6 +277,7 @@ struct LenaGame::Impl
             BuildCastle();
             BuildBurnedHouse();
             PlaceResources();
+            BuildRecordSites();
             Landmark(world.canal, L"북부 숲 / 재가 된 집 [E]", true);
             Landmark(world.arcana->forge, L"북부 숲 마을 / 브란의 대장간 [E·F]", true);
             Landmark(world.arcana->outpost, L"기사단 초소 / 은빛 문장 [E]", false);
@@ -316,7 +319,7 @@ struct LenaGame::Impl
         if (world.arcana)
         {
             // Rasterize the opening UI during loading, before the interactive frame clock starts.
-            text.Precache(L"0123456789 HP Enter Esc / [] : · — "
+            text.Precache(L"0123456789 HP MP Enter Esc / [] : · — ! 출혈 "
                           L"아르카나 ARCANA 재가 된 집 마력 흰색 나 파랑 물 갈색 건물 "
                           L"조작 안내 일시정지 이야기로 시작 계속하기 진행 중인 퀘스트 닫기 "
                           L"현재 진행 중인 퀘스트가 없습니다. "
@@ -581,6 +584,34 @@ struct LenaGame::Impl
         }
     }
 
+    void BuildRecordSites()
+    {
+        for (size_t index = 0; index < Arcana::RecordSites().size(); ++index)
+        {
+            auto& actor = world.scene.Spawn(world.scene.Root(), "ArcanaRecordSite");
+            actor.SetPosition(world.arcana->RecordPosition(index));
+            actor.onDraw = [this, index](const Actor& object, const SceneView& view)
+            {
+                if (world.arcana->State().step < 7)
+                {
+                    return;
+                }
+                const auto& site = Arcana::RecordSites()[index];
+                const auto position = view.Screen(object);
+                resources.Draw(site.model, position, index == 4 ? 44.f : 32.f);
+                if (world.arcana->QuestSite() == static_cast<int>(index) &&
+                    Lena::Distance(world.Player().Position(), object.Position()) < 4)
+                {
+                    text.Draw(position.x - 140,
+                              position.y - 70,
+                              std::wstring(site.name) + L" [E]",
+                              C(.95f, .83f, .54f),
+                              .65f);
+                }
+            };
+        }
+    }
+
     void Landmark(Point position, const std::wstring& name, bool mystical)
     {
         auto& actor = world.scene.Spawn(world.scene.Root(), "LenaLandmark");
@@ -816,6 +847,17 @@ struct LenaGame::Impl
             auto p = MapPoint(village.center);
             text.Draw(p.x + 3, p.y - 13, village.name.substr(0, 5), C(1, .92f, .7f), .45f);
         }
+        Point questTarget;
+        if (world.arcana->MiniQuestMapTarget(questPage, questTarget))
+        {
+            mark(questTarget, C(.08f, .06f, .02f), 9);
+            mark(questTarget, C(1, .85f, .2f), 6);
+        }
+        else if (world.arcana->QuestSite() >= 0)
+        {
+            mark(world.arcana->QuestDestination(), C(.08f, .06f, .02f), 9);
+            mark(world.arcana->QuestDestination(), C(1, .85f, .2f), 6);
+        }
         mark(world.Player().Position(), C(0, 0, 0), 8);
         mark(world.Player().Position(), C(1, 1, 1), 5);
         text.Draw(1006, 213, L"흰색: 나 · 파랑: 물 · 갈색: 건물", C(.85f, .87f, .82f), .57f);
@@ -825,9 +867,11 @@ struct LenaGame::Impl
     {
         const auto& s = person.state;
         const std::string model =
-            person.species == Lena::Species::Deer   ? "deer"
-            : person.species == Lena::Species::Wolf ? (person.beast ? "boar" : "wolf")
-            : person.role == Lena::Role::Player     ? "protagonist"
+            person.species == Lena::Species::Deer                                   ? "deer"
+            : person.species == Lena::Species::Goat                                 ? "goat"
+            : person.species == Lena::Species::Boar                                 ? "boar"
+            : person.species == Lena::Species::Wolf                                 ? "wolf"
+            : person.role == Lena::Role::Player                                     ? "protagonist"
             : person.role == Lena::Role::Guard || person.role == Lena::Role::Bandit ? "guard"
             : person.key == "bran_01"                                               ? "blacksmith"
                                                                                     : "villager";
@@ -880,6 +924,11 @@ struct LenaGame::Impl
             }
             return;
         }
+        if (world.arcana && world.arcana->BleedingNow(person.GetId()))
+        {
+            const float drop = std::fmod(time * 18 + static_cast<float>(person.GetId() % 9), 12.f);
+            Box(foot.x + 13, foot.y - 40 + drop, 2, 4, C(.85f, .06f, .08f, .8f));
+        }
         if (!world.arcana)
         {
             int frame = static_cast<int>(s.stride) % 8;
@@ -899,6 +948,28 @@ struct LenaGame::Impl
             {
                 renderer.DrawAnimal(foot, 0, s.stride, s.facing);
             }
+        }
+        if (world.arcana && person.species == Lena::Species::Human)
+        {
+            const int marker = world.arcana->MiniQuestMarker(person);
+            if (marker)
+            {
+                const auto color = marker == 3   ? C(.45f, 1, .65f)
+                                   : marker == 2 ? C(1, .83f, .25f)
+                                                 : C(.7f, .72f, .75f);
+                text.DrawCentered(foot.x, foot.y - 109, L"!", color, .68f);
+            }
+        }
+        if (world.arcana && world.arcana->LostHouseEnemy(person))
+        {
+            RenderQueue::EnableTexture(false);
+            RenderQueue::Color(1, .78f, .2f, 1);
+            RenderQueue::Begin(GL_QUADS);
+            RenderQueue::Vertex(foot.x - 25, foot.y - 71);
+            RenderQueue::Vertex(foot.x - 20, foot.y - 66);
+            RenderQueue::Vertex(foot.x - 25, foot.y - 61);
+            RenderQueue::Vertex(foot.x - 30, foot.y - 66);
+            RenderQueue::End();
         }
         float maximum = world.arcana                             ? person.maxHealth
                         : person.species == Lena::Species::Human ? 100.f
@@ -1114,43 +1185,179 @@ struct LenaGame::Impl
     {
         Profiler::Scope scope("ui.quest_window");
         const Color ink = C(.85f, .87f, .82f), gold = C(.88f, .74f, .46f);
-        text.Draw(198, 170, L"진행 중인 퀘스트", gold, 1.1f);
-        if (world.arcana->State().step >= 7)
+        const size_t pages = world.arcana->QuestPageCount();
+        questPage = std::min(questPage, pages - 1);
+        text.Draw(198, 170, world.arcana->QuestPageTitle(questPage), gold, 1.1f);
+        text.Draw(
+            978, 174, std::to_wstring(questPage + 1) + L" / " + std::to_wstring(pages), ink, .7f);
+        float y = 238;
+        for (const auto& line : world.arcana->QuestPageJournal(questPage))
         {
-            text.Draw(198, 255, L"현재 진행 중인 퀘스트가 없습니다.", ink, .85f);
-            text.Draw(
-                198, 310, L"첫 장을 완료했습니다. 숲과 벨하임을 자유롭게 탐험하세요.", ink, .8f);
-        }
-        else
-        {
-            const auto objective = world.arcana->Objective();
             size_t start = 0;
-            float y = 255;
-            while (start < objective.size())
+            while (start < line.size())
             {
-                const size_t newline = objective.find(L'\n', start);
-                const size_t end = std::min(std::min(start + 44, objective.size()), newline);
-                text.Draw(198, y, objective.substr(start, end - start), ink, .85f);
+                const size_t newline = line.find(L'\n', start);
+                const size_t end = std::min(std::min(start + 44, line.size()), newline);
+                text.Draw(198, y, line.substr(start, end - start), ink, .78f);
                 start = end + (end == newline ? 1 : 0);
-                y += 36;
+                y += 30;
             }
         }
-        text.Draw(198, 598, L"[J / Esc] 닫기", gold, .95f);
+        text.Draw(198, 598, L"[Q] 이전   [E] 다음   [J / Esc] 닫기", gold, .85f);
+    }
+
+    void StatusBar(float x,
+                   float y,
+                   float width,
+                   float height,
+                   float current,
+                   float maximum,
+                   const std::wstring& label,
+                   Color fill)
+    {
+        Profiler::Scope scope("ui.vitals_submit");
+        const float ratio = maximum > 0 ? std::clamp(current / maximum, 0.f, 1.f) : 0.f;
+        // Convex metalwork and liquid bands share the existing untextured triangle batch.
+        // Clip the liquid to the changing value without scaling its bevel or highlight.
+        auto polygon = [&](std::initializer_list<Point> points,
+                           Color top,
+                           Color bottom,
+                           float topY,
+                           float bottomY,
+                           float clipX)
+        {
+            std::array<Point, 10> clipped;
+            size_t count = 0;
+            auto previous = *(points.end() - 1);
+            for (auto point : points)
+            {
+                if ((previous.x <= clipX) != (point.x <= clipX))
+                {
+                    const float t = (clipX - previous.x) / (point.x - previous.x);
+                    clipped[count++] = {clipX, previous.y + (point.y - previous.y) * t};
+                }
+                if (point.x <= clipX)
+                {
+                    clipped[count++] = point;
+                }
+                previous = point;
+            }
+            if (count < 3)
+            {
+                return;
+            }
+            RenderQueue::EnableTexture(false);
+            RenderQueue::Begin(GL_TRIANGLE_FAN);
+            for (size_t i = 0; i < count; ++i)
+            {
+                const auto point = clipped[i];
+                const float t = std::clamp((point.y - topY) / (bottomY - topY), 0.f, 1.f);
+                RenderQueue::Color(top.r + (bottom.r - top.r) * t,
+                                   top.g + (bottom.g - top.g) * t,
+                                   top.b + (bottom.b - top.b) * t,
+                                   top.a + (bottom.a - top.a) * t);
+                RenderQueue::Vertex(point.x, point.y);
+            }
+            RenderQueue::End();
+        };
+        const float middle = y + height * .5f;
+        const float right = x + width + 24;
+        auto frame = [&](float inset, Color top, Color bottom)
+        {
+            const float left = x + inset, edge = x + width - inset;
+            const float upper = y + inset, lower = y + height - inset;
+            polygon({{left, middle},
+                     {left + 10, upper},
+                     {edge - 10, upper},
+                     {edge, middle},
+                     {edge - 10, lower},
+                     {left + 10, lower}},
+                    top,
+                    bottom,
+                    upper,
+                    lower,
+                    right);
+        };
+        frame(-5, C(.015f, .012f, .01f, .85f), C(0, 0, 0, .65f));
+        frame(-3, C(.78f, .68f, .46f), C(.24f, .18f, .11f));
+        frame(-1, C(.26f, .22f, .17f), C(.53f, .42f, .25f));
+        frame(1, C(.065f, .045f, .04f), C(.025f, .025f, .03f));
+        const float left = x + 3, edge = x + width - 3;
+        const float upper = y + 3, lower = y + height - 3;
+        const float cutoff = left + (edge - left) * ratio;
+        auto tint = [&](float strength)
+        {
+            return C(std::min(1.f, fill.r * strength),
+                     std::min(1.f, fill.g * strength),
+                     std::min(1.f, fill.b * strength));
+        };
+        if (ratio > 0)
+        {
+            polygon({{left, middle}, {left + 7, upper}, {edge - 7, upper}, {edge, middle}},
+                    tint(.65f),
+                    tint(1.35f),
+                    upper,
+                    middle,
+                    cutoff);
+            polygon({{left, middle}, {edge, middle}, {edge - 7, lower}, {left + 7, lower}},
+                    tint(1.05f),
+                    tint(.34f),
+                    middle,
+                    lower,
+                    cutoff);
+            const float gleamWidth = std::max(0.f, std::min(cutoff, edge - 8) - (left + 8));
+            if (gleamWidth > 0)
+            {
+                Box(left + 8, upper + 1, gleamWidth, 1, C(1, .91f, .73f, .4f));
+            }
+        }
+        for (float side : {-1.f, 1.f})
+        {
+            const float end = side < 0 ? x : x + width;
+            polygon({{end + side * 15, middle},
+                     {end, middle - 7},
+                     {end - side * 5, middle},
+                     {end, middle + 7}},
+                    C(.85f, .76f, .54f),
+                    C(.22f, .18f, .13f),
+                    middle - 7,
+                    middle + 7,
+                    right);
+            polygon({{end + side * 10, middle},
+                     {end, middle - 3},
+                     {end - side * 2, middle},
+                     {end, middle + 3}},
+                    C(.28f, .31f, .30f),
+                    C(.055f, .07f, .075f),
+                    middle - 3,
+                    middle + 3,
+                    right);
+            RenderQueue::EnableTexture(false);
+            RenderQueue::Color(.70f, .57f, .34f, 1);
+            RenderQueue::Begin(GL_LINE_STRIP);
+            RenderQueue::Vertex(end - side * 27, y - 3);
+            RenderQueue::Vertex(end - side * 21, y - 7);
+            RenderQueue::Vertex(end - side * 13, y - 4);
+            RenderQueue::Vertex(end + side * 7, middle);
+            RenderQueue::End();
+        }
+        const auto values = label + L" " + std::to_wstring(static_cast<int>(current)) + L" / " +
+                            std::to_wstring(static_cast<int>(maximum));
+        text.DrawCentered(x + width * .5f, y + height * .5f, values, C(1, 1, 1), .64f);
     }
 
     void ArcanaHud()
     {
         Profiler::Scope scope("arcana.hud");
         const Color ink = C(.85f, .87f, .82f), gold = C(.88f, .74f, .46f);
-        Box(18, 16, 300, 44, C(.025f, .04f, .05f, .94f));
-        const auto& state = world.Player().state;
-        text.Draw(34,
-                  26,
-                  L"HP " + std::to_wstring(static_cast<int>(state.health)) + L"   마력 " +
-                      std::to_wstring(static_cast<int>(state.manaCurrent)) + L" / " +
-                      std::to_wstring(static_cast<int>(state.manaMax)),
-                  ink,
-                  .72f);
+        const auto& player = world.Player();
+        const auto& state = player.state;
+        StatusBar(32, 28, 292, 24, state.health, player.maxHealth, L"HP", C(.77f, .13f, .10f));
+        if (world.arcana->BleedingNow(player.GetId()))
+        {
+            text.Draw(354, 28, L"출혈", C(1, .25f, .25f), .64f);
+        }
+        StatusBar(32, 66, 292, 24, state.manaCurrent, state.manaMax, L"MP", C(.08f, .45f, .85f));
         DrawMinimap();
         DrawNotifications();
         if (!Paused())
@@ -1247,7 +1454,8 @@ void LenaGame::ClearKeys()
 
 void LenaGame::RightClick(float x, float y)
 {
-    if (!m->world.arcana || m->Paused() || y < 60 || (x >= 990 && y <= 238))
+    if (!m->world.arcana || m->Paused() || (x >= 12 && x <= 344 && y >= 16 && y <= 104) ||
+        (x >= 990 && y <= 238))
     {
         return;
     }
@@ -1323,6 +1531,13 @@ void LenaGame::KeyDown(unsigned char key)
         }
         return;
     }
+    if (m->questOpen && m->world.arcana && (key == 'q' || key == 'e'))
+    {
+        const size_t pages = m->world.arcana->QuestPageCount();
+        m->questPage = (m->questPage + (key == 'e' ? 1 : pages - 1)) % pages;
+        ClearKeys();
+        return;
+    }
     if (key == 'h' || (key == 13 && m->world.arcana && m->help))
     {
         if (m->world.arcana && m->world.gameOver)
@@ -1376,6 +1591,7 @@ void LenaGame::KeyDown(unsigned char key)
                 m->openingPage = Impl::OpeningPage::Complete;
                 m->help = false;
                 m->questOpen = false;
+                m->questPage = 0;
             }
         }
         ClearKeys();

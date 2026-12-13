@@ -25,6 +25,7 @@ class UiText
     struct Glyph
     {
         int slot, advance;
+        RECT ink;
         std::uint64_t lastUse;
     };
 
@@ -147,6 +148,7 @@ class UiText
         GdiFlush();
 
         std::array<unsigned char, Cell * Cell * 4> rgba;
+        RECT ink{Cell, Cell, 0, 0};
         const auto* source = static_cast<const unsigned char*>(pixels);
         for (int i = 0; i < Cell * Cell; ++i)
         {
@@ -164,6 +166,13 @@ class UiText
                             std::max(coverage, static_cast<unsigned>(source[(sy * Cell + sx) * 4]));
                     }
                 }
+            }
+            if (coverage > 0)
+            {
+                ink.left = std::min(ink.left, static_cast<LONG>(x));
+                ink.top = std::min(ink.top, static_cast<LONG>(y));
+                ink.right = std::max(ink.right, static_cast<LONG>(x + 1));
+                ink.bottom = std::max(ink.bottom, static_cast<LONG>(y + 1));
             }
             // Straight alpha: the tinted fill and black outline share a single queued quad.
             // RGB * alpha recovers fill coverage; only the expanded edge remains black.
@@ -186,7 +195,7 @@ class UiText
         Profiler::Count("upload.texture_bytes", rgba.size());
         Profiler::Count("text.outlined_glyph_uploads");
         Profiler::Gauge("text.glyph_resident", static_cast<double>(glyphs.size() + 1));
-        return &glyphs.emplace(character, Glyph{slot, size.cx, ++clock}).first->second;
+        return &glyphs.emplace(character, Glyph{slot, size.cx, ink, ++clock}).first->second;
     }
 
   public:
@@ -299,6 +308,51 @@ class UiText
             {
                 GetGlyph(character);
             }
+        }
+    }
+
+    // Center single-line BMP labels by the visible pixels, including their outline.
+    void DrawCentered(
+        float centerX, float centerY, const std::wstring& text, RenderColor color, float scale = 1)
+    {
+        if (!atlas || text.empty())
+        {
+            return;
+        }
+        int advance = 0;
+        RECT bounds{};
+        bool visible = false;
+        for (wchar_t character : text)
+        {
+            const auto* glyph = GetGlyph(character);
+            if (glyph && glyph->ink.right > glyph->ink.left)
+            {
+                const RECT ink{advance + glyph->ink.left,
+                               glyph->ink.top,
+                               advance + glyph->ink.right,
+                               glyph->ink.bottom};
+                if (!visible)
+                {
+                    bounds = ink;
+                    visible = true;
+                }
+                else
+                {
+                    bounds.left = std::min(bounds.left, ink.left);
+                    bounds.top = std::min(bounds.top, ink.top);
+                    bounds.right = std::max(bounds.right, ink.right);
+                    bounds.bottom = std::max(bounds.bottom, ink.bottom);
+                }
+            }
+            advance += glyph ? glyph->advance : 21;
+        }
+        if (visible)
+        {
+            Draw(centerX - static_cast<float>(bounds.left + bounds.right) * .5f * scale,
+                 centerY - static_cast<float>(bounds.top + bounds.bottom) * .5f * scale,
+                 text,
+                 color,
+                 scale);
         }
     }
 
