@@ -149,6 +149,7 @@ namespace Lena
         Dialogue,
         Item,
         Quest,
+        Routine,
         Simulation
     };
 
@@ -194,6 +195,7 @@ namespace Lena
         static bool ArcanaLostHouseSelfTest();
         static bool ArcanaMiniQuestSelfTest();
         static bool ArcanaFaunaSelfTest();
+        static bool ArcanaMageSelfTest();
         Person* Find(Actor::Id id) const;
         Person& Player() const;
         void Update(float dt);

@@ -735,7 +735,7 @@ namespace Lena
 
     void World::Log(const std::wstring& text, MessageKind kind)
     {
-        if (kind == MessageKind::Simulation || text.empty())
+        if (kind == MessageKind::Simulation || kind == MessageKind::Routine || text.empty())
         {
             Profiler::Count("ui.notifications_filtered");
             return;

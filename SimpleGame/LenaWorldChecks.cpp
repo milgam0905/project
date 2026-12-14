@@ -262,19 +262,27 @@ bool Lena::World::ArcanaSelfTest()
         combat.arcana->moveDirection = {.7071068f, .7071068f};
         auto shoot = [&]
         {
+            if (combat.arcana->State().mage.pebbles == 0)
+            {
+                const auto position = combat.Player().Position();
+                combat.Player().SetPosition(combat.arcana->StoneSupplies().front().position);
+                combat.arcana->ReloadPebbles();
+                combat.Player().SetPosition(position);
+            }
             combat.Player().state.cooldown = 0;
             combat.arcana->Attack();
             combat.arcana->Update(1.3f);
         };
         const float neutralHealth = neutral->state.health;
         shoot();
-        check(neutral->state.health == neutralHealth, "unselected_nonhostile_bandit_ignores_orbs");
+        check(neutral->state.health == neutralHealth,
+              "unselected_nonhostile_bandit_ignores_pebbles");
         combat.Player().state.cooldown = 0;
         const float manaBefore = combat.Player().state.manaCurrent;
         combat.arcana->Cast();
         check(neutral->state.health == neutralHealth &&
                   combat.Player().state.manaCurrent == manaBefore,
-              "flame_does_not_auto_attack_neutral_npc");
+              "unlearned_fireball_is_blocked_without_spending_mana");
 
         combat.arcana->SelectTarget(neutral->GetId());
         shoot();
@@ -287,13 +295,13 @@ bool Lena::World::ArcanaSelfTest()
         combat.arcana->SelectTarget(neutral->GetId());
         combat.arcana->Update(1.3f);
         check(neutral->state.health == neutralHealth,
-              "selection_does_not_authorize_already_flying_orb");
+              "selection_does_not_authorize_already_flying_pebble");
         combat.Player().state.cooldown = 0;
         combat.arcana->Attack();
         combat.arcana->SelectTarget(0);
         combat.arcana->Update(1.3f);
         check(neutral->state.health == neutralHealth - Arcana::BasicAttackDamage,
-              "launched_orb_retains_only_its_original_explicit_target");
+              "launched_pebble_retains_only_its_original_explicit_target");
         neutral->state.health = neutralHealth;
 
         attacker->SetActive(true);
@@ -314,6 +322,11 @@ bool Lena::World::ArcanaSelfTest()
         check(attacker->state.health == attackerHealth - Arcana::BasicAttackDamage,
               "recent_player_aggressor_remains_retaliation_target");
 
+        auto learned = combat.arcana->State();
+        learned.step = 6;
+        learned.combustion = true;
+        learned.towns[0] = combat.town;
+        combat.arcana->Restore(learned);
         combat.arcana->SelectTarget(neutral->GetId());
         neutral->SetPosition(Arcana::Villages()[1].center);
         combat.Player().state.cooldown = 0;
@@ -322,7 +335,8 @@ bool Lena::World::ArcanaSelfTest()
               "out_of_range_selection_does_not_redirect_attack");
         neutral->SetPosition({origin.x + 1, origin.y + 1});
         combat.arcana->Cast();
-        check(neutral->state.health == neutralHealth - 40 &&
+        combat.arcana->Update(1.3f);
+        check(neutral->state.health == neutralHealth - Arcana::FireballDamage &&
                   combat.Player().state.manaCurrent < manaBefore,
               "explicit_selection_applies_to_flame_spell");
         neutral->state.health = neutralHealth;
@@ -343,6 +357,8 @@ bool Lena::World::ArcanaSelfTest()
     world.messages.clear();
     world.Log(L"simulation", MessageKind::Simulation);
     check(world.messages.empty(), "simulation_messages_do_not_cover_gameplay");
+    world.Log(L"routine combat or resource update", MessageKind::Routine);
+    check(world.messages.empty(), "routine_messages_do_not_cover_gameplay");
     world.Log(L"dialogue", MessageKind::Dialogue);
     const auto messageCreated = world.messages.front().created;
     world.Log(L"dialogue", MessageKind::Dialogue);
@@ -598,7 +614,7 @@ bool Lena::World::ArcanaSelfTest()
     world.arcana->Cast();
     check(world.arcana->State().step == 6 && world.arcana->State().combustion &&
               world.Player().state.manaMax == maximum && world.Player().state.manaCurrent < current,
-          "knowledge_changes_efficiency_not_capacity");
+          "combustion_unlocks_fireball_without_changing_mana_capacity");
     world.Player().SetPosition(world.Safe(world.arcana->outpost));
     world.Interact();
     check(world.arcana->State().step == 7, "opening_quest_sequence");
@@ -608,9 +624,9 @@ bool Lena::World::ArcanaSelfTest()
     world.SetAction(*beast, Action::Rest);
     world.Act(*beast, .55f);
     check(!beast->state.dead && beast->state.health == 60,
-          "two_orb_hits_and_no_combat_regeneration");
+          "two_pebble_hits_and_no_combat_regeneration");
     world.Damage(world.Player(), *beast, Arcana::BasicAttackDamage);
-    check(beast->state.dead, "third_orb_hit_defeats_basic_monster");
+    check(beast->state.dead, "third_pebble_hit_defeats_basic_monster");
     world.Player().SetPosition(beast->Position());
     world.RebuildIndex();
     current = world.Player().state.manaCurrent;
@@ -790,6 +806,7 @@ bool Lena::World::ArcanaSelfTest()
     check(ArcanaLostHouseSelfTest(), "lost_house_act_two_regressions");
     check(ArcanaMiniQuestSelfTest(), "village_mini_quest_regressions");
     check(ArcanaFaunaSelfTest(), "fauna_pack_and_bleeding_regressions");
+    check(ArcanaMageSelfTest(), "mage_ammunition_fireball_and_mana_regressions");
     std::cout << "[ArcanaCheck] failures=" << failed << '\n';
     return failed == 0;
 }
@@ -1008,8 +1025,8 @@ bool Lena::World::ArcanaEventSelfTest()
               "invalid_event_village_rejected");
     }
     std::string legacy = snapshot.str();
-    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
-                   std::string("ARCANA_PROGRESS_6").size(),
+    legacy.replace(legacy.find("ARCANA_PROGRESS_7"),
+                   std::string("ARCANA_PROGRESS_7").size(),
                    "ARCANA_PROGRESS_2");
     const auto extension = legacy.find("ARCANA_EVENTS_1");
     legacy.erase(extension);
@@ -1301,8 +1318,8 @@ bool Lena::World::ArcanaLostHouseSelfTest()
               "incomplete_records_cannot_claim_act_two_completion");
     }
     auto legacy = snapshot.str();
-    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
-                   std::string("ARCANA_PROGRESS_6").size(),
+    legacy.replace(legacy.find("ARCANA_PROGRESS_7"),
+                   std::string("ARCANA_PROGRESS_7").size(),
                    "ARCANA_PROGRESS_3");
     legacy.erase(legacy.find("ARCANA_LOST_HOUSE_1"));
     std::stringstream oldSave(legacy);
@@ -1525,8 +1542,8 @@ bool Lena::World::ArcanaMiniQuestSelfTest()
     std::stringstream snapshot;
     world.arcana->Write(snapshot);
     auto legacy = snapshot.str();
-    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
-                   std::string("ARCANA_PROGRESS_6").size(),
+    legacy.replace(legacy.find("ARCANA_PROGRESS_7"),
+                   std::string("ARCANA_PROGRESS_7").size(),
                    "ARCANA_PROGRESS_4");
     legacy.erase(legacy.find("ARCANA_MINI_QUESTS_1"));
     std::stringstream oldSave(legacy);
@@ -1665,8 +1682,8 @@ bool Lena::World::ArcanaFaunaSelfTest()
     std::stringstream snapshot;
     world.arcana->Write(snapshot);
     auto legacy = snapshot.str();
-    legacy.replace(legacy.find("ARCANA_PROGRESS_6"),
-                   std::string("ARCANA_PROGRESS_6").size(),
+    legacy.replace(legacy.find("ARCANA_PROGRESS_7"),
+                   std::string("ARCANA_PROGRESS_7").size(),
                    "ARCANA_PROGRESS_5");
     legacy.erase(legacy.find("ARCANA_FAUNA_1"));
     std::stringstream oldSave(legacy);
@@ -1676,5 +1693,267 @@ bool Lena::World::ArcanaFaunaSelfTest()
     DeleteFileW(file);
     DeleteFileW((std::wstring(file) + L".tmp").c_str());
     std::cout << "[FaunaCheck] failures=" << failed << '\n';
+    return failed == 0;
+}
+
+bool Lena::World::ArcanaMageSelfTest()
+{
+    int failed = 0;
+    auto check = [&](bool condition, const char* name)
+    {
+        std::cout << "[MageCheck] " << (condition ? "PASS " : "FAIL ") << name << '\n';
+        failed += condition ? 0 : 1;
+    };
+    World world(true);
+    auto& module = *world.arcana;
+    auto& player = world.Player();
+    for (auto id : world.people)
+    {
+        if (id != world.playerId)
+        {
+            world.Find(id)->SetActive(false);
+        }
+    }
+    player.state.manaMax = 100;
+    player.state.manaCurrent = 100;
+    for (int shot = 0; shot < 5; ++shot)
+    {
+        player.state.cooldown = 0;
+        module.Attack();
+    }
+    check(module.State().mage.pebbles == 0 && player.state.manaCurrent == 90,
+          "five_pebbles_spend_exactly_ten_mana");
+    player.state.cooldown = 0;
+    module.Attack();
+    module.Cast();
+    check(module.State().mage.pebbles == 0 && player.state.manaCurrent == 90,
+          "empty_ammunition_and_unlearned_fireball_do_not_spend_mana");
+    check(!module.StoneSupplies().empty(), "world_has_reusable_stone_supplies");
+    if (module.StoneSupplies().empty())
+    {
+        return false;
+    }
+    bool remote = false;
+    for (int y = -100; y <= 100 && !remote; y += 10)
+    {
+        for (int x = -100; x <= 100 && !remote; x += 10)
+        {
+            const RenderPoint point{static_cast<float>(x), static_cast<float>(y)};
+            if (world.Walkable(point))
+            {
+                player.SetPosition(point);
+                remote = module.NearbyStone() < 0;
+            }
+        }
+    }
+    check(remote && !module.ReloadPebbles(), "cannot_reload_away_from_stone_supplies");
+    player.SetPosition(module.StoneSupplies().front().position);
+    check(module.ReloadPebbles() && module.State().mage.pebbles == 5 &&
+              player.state.manaCurrent == 90 && module.State().mage.manaIdle == 0,
+          "nearby_stones_refill_five_without_mana_cost_or_timer_change");
+    check(!module.ReloadPebbles(), "full_ammunition_does_not_consume_interaction");
+    module.Update(4.5f);
+    check(player.state.manaCurrent == 90, "mana_does_not_recover_during_first_five_seconds");
+    module.Update(.5f);
+    check(player.state.manaCurrent == 90, "mana_recovery_starts_after_five_second_boundary");
+    module.Update(.25f);
+    const float firstRecovery = player.state.manaCurrent - 90;
+    module.Update(.25f);
+    const float secondRecovery = player.state.manaCurrent - 90 - firstRecovery;
+    check(firstRecovery > 0 && secondRecovery > firstRecovery,
+          "successive_equal_intervals_recover_progressively_more_mana");
+    player.state.manaCurrent = 0;
+    module.Attack();
+    check(module.State().mage.pebbles == 5 && module.State().mage.manaIdle == 5,
+          "insufficient_mana_does_not_spend_ammunition_or_restart_recovery");
+    module.Update(1);
+    check(player.state.manaCurrent > 2 && player.state.manaCurrent < 3,
+          "empty_mana_starts_near_two_per_second_and_accelerates");
+    player.state.manaCurrent = 2;
+    module.Attack();
+    check(player.state.manaCurrent == 0 && module.State().mage.pebbles == 4 &&
+              module.State().mage.manaIdle == 0,
+          "successful_attack_restarts_mana_recovery_delay");
+
+    auto recovery = module.State();
+    recovery.mage.manaIdle = Arcana::ManaRecoveryDelay;
+    module.Restore(recovery);
+    player.state.manaCurrent = 15;
+    module.Update(1);
+    const float wholeStep = player.state.manaCurrent;
+    module.Restore(recovery);
+    player.state.manaCurrent = 15;
+    for (int i = 0; i < 100; ++i)
+    {
+        module.Update(.01f);
+    }
+    check(std::abs(player.state.manaCurrent - wholeStep) < .001f,
+          "accelerating_recovery_is_independent_of_update_interval");
+    module.Update(100);
+    check(player.state.manaCurrent == player.state.manaMax,
+          "long_recovery_never_exceeds_maximum_mana");
+    Person* pursuer = nullptr;
+    for (auto id : world.people)
+    {
+        if (world.Find(id)->beast)
+        {
+            pursuer = world.Find(id);
+            break;
+        }
+    }
+    check(pursuer != nullptr, "mana_recovery_combat_test_has_a_pursuer");
+    if (!pursuer)
+    {
+        return false;
+    }
+    pursuer->SetActive(true);
+    pursuer->SetPosition(player.Position());
+    pursuer->state.action = Action::Chase;
+    pursuer->state.target = world.playerId;
+    player.state.manaCurrent = 20;
+    module.Update(1);
+    check(player.state.manaCurrent == 20 && module.State().mage.manaIdle == 0,
+          "nearby_enemy_pursuit_blocks_mana_recovery_and_resets_delay");
+    pursuer->SetActive(false);
+    player.state.aggressor = pursuer->GetId();
+    player.state.threatSeconds = 10;
+    module.Update(4.5f);
+    check(player.state.manaCurrent == 20, "leaving_combat_requires_five_seconds_of_rest");
+    module.Update(1);
+    check(player.state.manaCurrent > 20 && module.State().mage.manaIdle == 5,
+          "inactive_aggressor_does_not_block_post_combat_recovery");
+
+    auto learned = module.State();
+    learned.step = 6;
+    learned.combustion = true;
+    learned.mage.pebbles = 0;
+    learned.towns[0] = world.town;
+    module.Restore(learned);
+    player.state.cooldown = 0;
+    player.state.manaCurrent = 30;
+    module.Cast();
+    bool fireball = false;
+    for (const auto* actor : world.scene.Root().Children())
+    {
+        fireball = fireball || (!actor->IsPendingDestroy() && actor->Name() == "ArcanaFireball");
+    }
+    check(fireball && player.state.manaCurrent == 20 && module.State().mage.pebbles == 0 &&
+              module.State().mage.manaIdle == 0,
+          "learned_fireball_spends_ten_mana_without_stones_or_a_target");
+    module.ReloadPebbles();
+    for (int shot = 0; shot < 2; ++shot)
+    {
+        player.state.cooldown = 0;
+        module.Attack();
+    }
+    module.Update(.25f);
+    std::stringstream snapshot;
+    module.Write(snapshot);
+    Arcana::Progress restored;
+    check(module.Read(snapshot, restored, world.minutes) && restored.mage.pebbles == 3 &&
+              std::abs(restored.mage.manaIdle - .25f) < .001f && restored.combustion,
+          "partial_ammunition_and_recovery_delay_round_trip");
+    auto legacy = snapshot.str();
+    legacy.replace(legacy.find("ARCANA_PROGRESS_7"),
+                   std::string("ARCANA_PROGRESS_7").size(),
+                   "ARCANA_PROGRESS_6");
+    legacy.erase(legacy.find("ARCANA_MAGE_1"));
+    std::stringstream oldSave(legacy);
+    Arcana::Progress migrated;
+    check(module.Read(oldSave, migrated, world.minutes) && migrated.mage.pebbles == 5 &&
+              migrated.mage.manaIdle == 0 && migrated.combustion,
+          "previous_progress_defaults_to_five_pebbles_and_preserves_fire_magic");
+    auto corrupt = snapshot.str();
+    corrupt.replace(corrupt.find("ARCANA_MAGE_1"), std::string::npos, "ARCANA_MAGE_1 6 0\n");
+    std::stringstream invalid(corrupt);
+    Arcana::Progress rejected;
+    check(!module.Read(invalid, rejected, world.minutes), "rejects_ammunition_above_capacity");
+    {
+        World growth(true);
+        std::vector<Person*> boars, wolves;
+        const auto arena = growth.Safe({40, -40});
+        const auto distant = growth.Safe({140, 0});
+        for (auto id : growth.people)
+        {
+            auto* p = growth.Find(id);
+            if (p->species == Species::Boar)
+            {
+                boars.push_back(p);
+            }
+            if (p->species == Species::Wolf)
+            {
+                wolves.push_back(p);
+            }
+            p->SetPosition(distant);
+        }
+        growth.Player().SetPosition(arena);
+        growth.messages.clear();
+        const float initialMana = growth.Player().state.manaCurrent;
+        auto absorb = [&](Person& source)
+        {
+            source.SetPosition(arena);
+            growth.RebuildIndex();
+            growth.Damage(growth.Player(), source, 1000);
+            growth.Interact();
+            check(source.state.absorbed, "credited_corpse_is_absorbed_once");
+            source.SetPosition(distant);
+        };
+        check(boars.size() >= 17 && wolves.size() >= 5, "mana_growth_test_sources_exist");
+        if (boars.size() < 17 || wolves.size() < 5)
+        {
+            return false;
+        }
+        for (int i = 0; i < 10; ++i)
+        {
+            absorb(*boars[i]);
+        }
+        check(growth.Player().state.manaMax == 80 &&
+                  growth.Player().state.manaCurrent == initialMana,
+              "ten_boars_raise_starting_capacity_to_eighty_without_refilling_mana");
+        for (int i = 10; i < 15; ++i)
+        {
+            absorb(*boars[i]);
+        }
+        check(growth.Player().state.manaMax == Arcana::BoarManaLimit,
+              "boars_cannot_raise_capacity_above_one_hundred");
+        absorb(*wolves[0]);
+        absorb(*boars[15]);
+        check(growth.Player().state.manaMax == 105,
+              "wolf_unlocks_growth_above_boar_cap_and_boar_never_reduces_it");
+        for (int i = 1; i < 5; ++i)
+        {
+            absorb(*wolves[i]);
+        }
+        check(growth.Player().state.manaMax == Arcana::WolfManaLimit && growth.messages.empty(),
+              "wolves_and_boars_cap_at_one_hundred_twenty_without_mana_notifications");
+        auto pending = growth.arcana->State();
+        Arcana::Remnant remnant;
+        remnant.slot = boars[16]->GetId();
+        remnant.position = arena;
+        remnant.minute = growth.minutes;
+        remnant.mana = boars[16]->state.manaMax;
+        pending.remnants.push_back(remnant);
+        pending.towns[0] = growth.town;
+        growth.arcana->Restore(pending);
+        growth.Player().state.manaMax = 98;
+        growth.Interact();
+        check(growth.Player().state.manaMax == 100 && growth.arcana->State().remnants.empty(),
+              "detached_boar_remnant_uses_source_species_and_clamps_partial_gain");
+        pending = growth.arcana->State();
+        remnant.slot = wolves[0]->GetId();
+        pending.remnants.push_back(remnant);
+        growth.arcana->Restore(pending);
+        growth.Player().state.manaMax = 118;
+        growth.Interact();
+        check(growth.Player().state.manaMax == 120 && growth.arcana->State().remnants.empty() &&
+                  growth.messages.empty(),
+              "detached_wolf_remnant_shares_total_cap_and_silent_absorption");
+        growth.Player().state.manaMax = 200;
+        growth.Player().state.manaCurrent = 180;
+        growth.arcana->Restore(growth.arcana->State());
+        check(growth.Player().state.manaMax == 120 && growth.Player().state.manaCurrent == 120,
+              "restored_legacy_capacity_and_current_mana_respect_new_total_cap");
+    }
+    std::cout << "[MageCheck] failures=" << failed << '\n';
     return failed == 0;
 }

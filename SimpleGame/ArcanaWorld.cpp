@@ -19,52 +19,6 @@
 
 namespace
 {
-    class BlueOrb final : public Actor
-    {
-      public:
-        RenderPoint direction;
-        float remaining = 1.2f;
-        Actor::Id forcedTarget = 0;
-        unsigned forcedGeneration = 0;
-
-        explicit BlueOrb(RenderPoint direction) : Actor("ArcanaBlueOrb"), direction(direction)
-        {
-            SetLocalHeight(26);
-        }
-
-        void Draw(const SceneView& view) const override
-        {
-            auto center = view.Screen(*this);
-            auto screenDirection = WorldGeometry::Project(direction);
-            float length = std::hypot(screenDirection.x, screenDirection.y);
-            screenDirection.x /= length;
-            screenDirection.y /= length;
-            auto disk = [](RenderPoint p, float radius, RenderColor color)
-            {
-                RenderQueue::EnableTexture(false);
-                RenderQueue::Color(color.r, color.g, color.b, color.a);
-                RenderQueue::Begin(GL_TRIANGLE_FAN);
-                RenderQueue::Vertex(p.x, p.y);
-                for (int i = 0; i <= 16; ++i)
-                {
-                    float angle = i * WorldGeometry::Pi / 8;
-                    RenderQueue::Vertex(p.x + std::cos(angle) * radius,
-                                        p.y + std::sin(angle) * radius);
-                }
-                RenderQueue::End();
-            };
-            for (int i = 3; i >= 1; --i)
-            {
-                disk({center.x - screenDirection.x * i * 7, center.y - screenDirection.y * i * 7},
-                     7.f - i,
-                     {.12f, .4f, 1.f, .15f});
-            }
-            disk(center, 15, {.08f, .3f, 1.f, .18f});
-            disk(center, 9, {.12f, .55f, 1.f, .9f});
-            disk({center.x - 2, center.y - 2}, 4, {.7f, .92f, 1.f, 1.f});
-        }
-    };
-
     std::wstring Wide(const std::string& text)
     {
         int size = MultiByteToWideChar(
@@ -207,18 +161,6 @@ namespace Arcana
                 throw std::runtime_error("ARCANA opening quest contract is incomplete");
             }
         }
-        Query fire(
-            database,
-            "SELECT s.base_mana_cost,k.efficiency_multiplier FROM spells s "
-            "JOIN spell_knowledge k ON k.spell_id=s.id WHERE s.id='fire' "
-            "AND k.knowledge_id='combustion' AND json_extract(k.conditions_json,'$.requires_fuel')=1 "
-            "AND json_extract(k.conditions_json,'$.requires_oxygen')=1");
-        if (!fire.Next() || fire.Number(0) <= 0 || fire.Number(1) < 1)
-        {
-            throw std::runtime_error("Unsupported ARCANA combustion policy");
-        }
-        fireCost = fire.Number(0);
-        fireEfficiency = fire.Number(1);
     }
 
     void Module::Seed()
@@ -471,6 +413,7 @@ namespace Arcana
         }
         AssignHomes();
         SetupLostHouse();
+        PrepareStones();
         world.RebuildIndex();
         world.Log(L"아르카나 : ARCANA — 중앙 도시와 네 마을. 소식은 사람의 발로 전해진다.",
                   Lena::MessageKind::Simulation);
@@ -743,11 +686,11 @@ namespace Arcana
         }
         Profiler::Gauge("combat.target_selected", SelectedTarget() ? 1 : 0);
         attackSeconds = std::max(0.f, attackSeconds - dt);
+        UpdateMana(dt);
         UpdateProjectiles(dt);
         UpdateBleeding(dt);
         UpdateExpansion(dt);
         UpdateMiniQuests(dt);
-        fireSeconds = std::max(0.f, fireSeconds - dt);
         pulse -= dt;
         if (pulse > 0)
         {
@@ -833,7 +776,11 @@ namespace Arcana
             }
             else
             {
-                world.Log(L"유품은 이미 챙겼다. 남은 재는 부모를 되돌려주지 않는다.");
+                if (!ReloadPebbles())
+                {
+                    world.Log(L"유품은 이미 챙겼다. 남은 재는 부모를 되돌려주지 않는다.",
+                              Lena::MessageKind::Routine);
+                }
             }
             return;
         }
@@ -860,12 +807,13 @@ namespace Arcana
             else if (progress.step == 4)
             {
                 ++progress.step;
-                world.Log(L"수첩의 도식: 연료와 공기. [F]로 풀무 앞의 화염을 시험하자.",
-                          Lena::MessageKind::Quest);
+                world.Log(
+                    L"수첩의 도식: 연료와 공기. 풀무 앞에서 [F]로 파이어볼을 시험하자 (마나 10).",
+                    Lena::MessageKind::Quest);
             }
             else
             {
-                world.Log(L"[F] 화염 실험. 지식은 소모 마력을 줄일 뿐 최대 마력을 늘리지 않는다.");
+                world.Log(L"[F] 파이어볼 실험 (마나 10). 연소를 익히면 어디서든 발사할 수 있다.");
             }
             return;
         }
@@ -885,11 +833,15 @@ namespace Arcana
                 Lena::MessageKind::Item);
             return;
         }
+        if (ReloadPebbles())
+        {
+            return;
+        }
         if (Near({world.lakeCenter.x - 6, world.lakeCenter.y}, 2) ||
             (Location(world.Player().Position()) >= 0 && Near(DrinkingPoint(world.Player()), 2)))
         {
             world.Player().state.thirst = 20;
-            world.Log(L"호숫가의 물을 마셨다.");
+            world.Log(L"호숫가의 물을 마셨다.", Lena::MessageKind::Routine);
             return;
         }
         for (auto id : world.Nearby(world.Player().Position(), 2))
@@ -906,21 +858,14 @@ namespace Arcana
                     (world.minutes - p->state.deathMinute) * 60 <= content.mana.windowSeconds;
                 if (p->state.playerCredit && withinWindow)
                 {
-                    auto& player = world.Player().state;
-                    double gain = bp::native::manaGain(
-                        p->state.manaMax, player.manaMax, progress.boarKills, content.mana);
-                    player.manaMax += static_cast<float>(gain);
+                    AbsorbMana(*p);
                     p->state.absorbed = true;
-                    ++progress.boarKills;
-                    world.Log(L"잔류 마력 흡수: 최대 마력 +" + std::to_wstring(gain) +
-                                  L". 현재 마력은 그대로다.",
-                              Lena::MessageKind::Item);
-                    Profiler::Count("arcana.mana_absorptions");
                 }
                 else
                 {
                     world.Log(
-                        L"흡수 불가: 직접 전투 기여와 사망 후 세계 시간 60초 이내 접근이 필요하다.");
+                        L"흡수 불가: 직접 전투 기여와 사망 후 세계 시간 60초 이내 접근이 필요하다.",
+                        Lena::MessageKind::Routine);
                 }
                 return;
             }
@@ -937,48 +882,6 @@ namespace Arcana
             return;
         }
         world.Log(Objective(), Lena::MessageKind::Simulation);
-    }
-
-    void Module::Cast()
-    {
-        Profiler::Scope scope("arcana.spell_cast");
-        auto& player = world.Player();
-        if (player.state.dead || player.state.cooldown > 0)
-        {
-            return;
-        }
-        const bool experiment = progress.step == 5 && Near(forge);
-        const bool fuelAndOxygen = Near(forge);
-        const bool efficient = (progress.combustion || experiment) && fuelAndOxygen;
-        double cost = fireCost / (efficient ? fireEfficiency : 1);
-        if (player.state.manaCurrent < cost)
-        {
-            world.Log(L"현재 마력이 부족하다. 대장간의 풀무 옆에서 [Q]로 휴식할 수 있다.");
-            return;
-        }
-        Lena::Person* target = experiment ? nullptr : AttackTarget(6);
-        if (!experiment && !target)
-        {
-            world.Log(
-                L"화염 사거리 안에 공격 가능한 대상이 없다. NPC는 우클릭으로 지정할 수 있다.");
-            return;
-        }
-        player.state.manaCurrent -= static_cast<float>(cost);
-        player.state.cooldown = .8f;
-        fireSeconds = .6f;
-        firePosition = experiment ? forge : target->Position();
-        if (experiment)
-        {
-            progress.combustion = true;
-            ++progress.step;
-            world.Log(L"연소와 공기를 발견했다. 연료·산소 조건에서 화염 소모 마력이 줄었다.",
-                      Lena::MessageKind::Quest);
-        }
-        else
-        {
-            world.Damage(player, *target, 40);
-        }
-        Profiler::Count("arcana.spells_cast");
     }
 
     bool Module::Enemy(const Lena::Person& p) const
@@ -1057,147 +960,6 @@ namespace Arcana
         return result;
     }
 
-    void Module::Attack()
-    {
-        Profiler::Scope scope("arcana.orb_launch");
-        auto& player = world.Player();
-        if (player.state.dead || player.state.cooldown > 0)
-        {
-            return;
-        }
-        RenderPoint direction = moveDirection;
-        auto* target = AttackTarget(8);
-        if (!target && SelectedTarget())
-        {
-            return;
-        }
-        if (target)
-        {
-            const float distance = Lena::Distance(player.Position(), target->Position());
-            if (distance > .000001f)
-            {
-                direction = {(target->Position().x - player.Position().x) / distance,
-                             (target->Position().y - player.Position().y) / distance};
-            }
-        }
-        auto& orb = world.scene.Spawn<BlueOrb>(world.scene.Root(), direction);
-        if (target && target->GetId() == SelectedTarget())
-        {
-            // Permission belongs to this shot and generation, not to later selection changes.
-            orb.forcedTarget = target->GetId();
-            orb.forcedGeneration = target->state.generation;
-        }
-        orb.SetPosition(player.Position());
-        projectiles.push_back(orb.GetId());
-        player.state.cooldown = .55f;
-        player.state.facing = WorldGeometry::Project(direction).x >= 0 ? 1.f : -1.f;
-        player.visualDirection = direction;
-        attackSeconds = .22f;
-        Profiler::Count("arcana.orbs_launched");
-    }
-
-    void Module::UpdateProjectiles(float dt)
-    {
-        Profiler::Scope scope("arcana.orb_update");
-        for (auto id : projectiles)
-        {
-            auto* orb = dynamic_cast<BlueOrb*>(world.scene.Find(id));
-            if (!orb)
-            {
-                continue;
-            }
-            const float travel = std::min(dt, orb->remaining) * 10.f;
-            const int steps = std::max(1, static_cast<int>(std::ceil(travel / .1f)));
-            bool remove = false;
-            // Small swept steps test both blockers and contacts, avoiding frame-rate tunnelling.
-            for (int step = 0; step < steps && !remove; ++step)
-            {
-                const auto from = orb->Position();
-                RenderPoint to{from.x + orb->direction.x * travel / steps,
-                               from.y + orb->direction.y * travel / steps};
-                if (!world.Visible(from, to))
-                {
-                    remove = true;
-                    break;
-                }
-                orb->SetPosition(to);
-                Lena::Person* hit = nullptr;
-                float nearest = .55f;
-                for (auto personId : world.people)
-                {
-                    auto* p = world.Find(personId);
-                    const bool explicitlyTargeted = p && p->GetId() == orb->forcedTarget &&
-                                                    p->state.generation == orb->forcedGeneration &&
-                                                    Attackable(*p);
-                    if (!p || (!Enemy(*p) && !explicitlyTargeted))
-                    {
-                        continue;
-                    }
-                    float distance = Lena::Distance(to, p->Position());
-                    if (distance < nearest && world.Visible(to, p->Position()))
-                    {
-                        hit = p;
-                        nearest = distance;
-                    }
-                }
-                if (hit)
-                {
-                    world.Damage(world.Player(), *hit, BasicAttackDamage);
-                    Profiler::Count("arcana.orb_hits");
-                    remove = true;
-                }
-            }
-            orb->remaining -= dt;
-            if (remove || orb->remaining <= 0)
-            {
-                world.scene.Destroy(*orb);
-            }
-        }
-        projectiles.erase(std::remove_if(projectiles.begin(),
-                                         projectiles.end(),
-                                         [&](Actor::Id id)
-                                         {
-                                             return world.scene.Find(id) == nullptr;
-                                         }),
-                          projectiles.end());
-        Profiler::Gauge("arcana.orbs_active", static_cast<double>(projectiles.size()));
-    }
-
-    void Module::ClearProjectiles()
-    {
-        for (auto id : projectiles)
-        {
-            if (auto* actor = world.scene.Find(id))
-            {
-                world.scene.Destroy(*actor);
-            }
-        }
-        projectiles.clear();
-        selectedTarget = 0;
-        selectedGeneration = 0;
-        attackSeconds = 0;
-        moveDirection = {.7071068f, .7071068f};
-    }
-
-    void Module::Rest(float dt)
-    {
-        if (!Near(forge) || world.Player().state.threatSeconds > 0)
-        {
-            return;
-        }
-        for (auto id : world.Nearby(forge, 5))
-        {
-            const auto* p = world.Find(id);
-            if (p && !p->state.dead &&
-                (p->state.action == Lena::Action::Attack || p->state.action == Lena::Action::Hunt))
-            {
-                return;
-            }
-        }
-        auto& state = world.Player().state;
-        state.manaCurrent = std::min(state.manaMax, state.manaCurrent + dt * 2);
-    }
-
     void Module::Hit(Lena::Person& attacker, Lena::Person& victim, bool direct)
     {
         if (attacker.GetId() == world.playerId && victim.beast)
@@ -1254,6 +1016,10 @@ namespace Arcana
         if (statistics)
         {
             snapshot.metrics["arcana.quest_step"] = progress.step;
+            snapshot.metrics["combat.pebbles_remaining"] = progress.mage.pebbles;
+            snapshot.metrics["combat.mana_recovery_wait_seconds"] =
+                ManaRecoveryDelay - progress.mage.manaIdle;
+            snapshot.metrics["combat.fireball_unlocked"] = progress.combustion ? 1 : 0;
             snapshot.metrics["quest.mini.live_count"] =
                 static_cast<double>(progress.miniQuests.quests.size());
             snapshot.metrics["quest.act2.stage"] = static_cast<int>(progress.lostHouse.stage);
@@ -1401,7 +1167,7 @@ namespace Arcana
 
     void Module::Write(std::ostream& out) const
     {
-        out << "ARCANA_PROGRESS_6 " << progress.step << ' ' << progress.combustion << ' '
+        out << "ARCANA_PROGRESS_7 " << progress.step << ' ' << progress.combustion << ' '
             << progress.dispatched << ' ' << progress.boarKills << ' ' << progress.disturbance
             << ' ' << progress.dispatchPosition.x << ' ' << progress.dispatchPosition.y << ' '
             << progress.respawnSequence << ' ' << progress.lastEconomy << '\n';
@@ -1431,6 +1197,7 @@ namespace Arcana
         WriteLostHouse(out);
         WriteMiniQuests(out);
         WriteFauna(out);
+        out << "ARCANA_MAGE_1 " << progress.mage.pebbles << ' ' << progress.mage.manaIdle << '\n';
     }
 
     bool Module::Read(std::istream& in, Progress& result, double minutes, bool legacyLayout) const
@@ -1453,15 +1220,20 @@ namespace Arcana
         in >> tag >> result.step >> result.combustion >> result.dispatched >> result.boarKills >>
             result.disturbance >> result.dispatchPosition.x >> result.dispatchPosition.y >>
             result.respawnSequence >> result.lastEconomy;
-        if (!in ||
-            (tag != "ARCANA_PROGRESS_2" && tag != "ARCANA_PROGRESS_3" &&
-             tag != "ARCANA_PROGRESS_4" && tag != "ARCANA_PROGRESS_5" &&
-             tag != "ARCANA_PROGRESS_6") ||
-            result.step < 0 || result.step > 7 || result.combustion != (result.step >= 6) ||
-            result.boarKills > 1000000 || !std::isfinite(result.disturbance) ||
-            result.disturbance < 0 || result.disturbance > 100 ||
-            !restorePosition(result.dispatchPosition) || !std::isfinite(result.lastEconomy) ||
-            result.lastEconomy < 0 || result.lastEconomy > minutes * 60)
+        int version = 0;
+        for (int candidate = 2; candidate <= 7; ++candidate)
+        {
+            if (tag == "ARCANA_PROGRESS_" + std::to_string(candidate))
+            {
+                version = candidate;
+            }
+        }
+        if (!in || version == 0 || result.step < 0 || result.step > 7 ||
+            result.combustion != (result.step >= 6) || result.boarKills > 1000000 ||
+            !std::isfinite(result.disturbance) || result.disturbance < 0 ||
+            result.disturbance > 100 || !restorePosition(result.dispatchPosition) ||
+            !std::isfinite(result.lastEconomy) || result.lastEconomy < 0 ||
+            result.lastEconomy > minutes * 60)
         {
             return false;
         }
@@ -1529,35 +1301,47 @@ namespace Arcana
                 a.startedSeconds > minutes * 60 || a.minimumEndSeconds < a.startedSeconds ||
                 a.cooldownUntilSeconds < 0 ||
                 (!content.profiles.at(p->profile).at(a.node).enabled &&
-                 !(tag != "ARCANA_PROGRESS_6" && p->key == "wolf_01")) ||
+                 !(version < 6 && p->key == "wolf_01")) ||
                 !result.actions.emplace(id, a).second)
             {
                 return false;
             }
         }
-        if (tag != "ARCANA_PROGRESS_2" && !ReadEvents(in, result.events))
+        if (version >= 3 && !ReadEvents(in, result.events))
         {
             return false;
         }
         result.lostHouse = {};
         result.miniQuests = {};
         result.bleeding.clear();
-        if (tag != "ARCANA_PROGRESS_6")
+        result.mage = {};
+        if (version < 6)
         {
             result.actions.erase("wolf_01");
         }
-        if ((tag == "ARCANA_PROGRESS_4" || tag == "ARCANA_PROGRESS_5" ||
-             tag == "ARCANA_PROGRESS_6") &&
-            !ReadLostHouse(in, result.lostHouse, result.step))
+        if (version >= 4 && !ReadLostHouse(in, result.lostHouse, result.step))
         {
             return false;
         }
-        if ((tag == "ARCANA_PROGRESS_5" || tag == "ARCANA_PROGRESS_6") &&
-            !ReadMiniQuests(in, result.miniQuests))
+        if (version >= 5 && !ReadMiniQuests(in, result.miniQuests))
         {
             return false;
         }
-        return tag != "ARCANA_PROGRESS_6" || ReadFauna(in, result.bleeding);
+        if (version >= 6 && !ReadFauna(in, result.bleeding))
+        {
+            return false;
+        }
+        if (version >= 7)
+        {
+            in >> tag >> result.mage.pebbles >> result.mage.manaIdle;
+            if (!in || tag != "ARCANA_MAGE_1" || result.mage.pebbles > PebbleCapacity ||
+                !std::isfinite(result.mage.manaIdle) || result.mage.manaIdle < 0 ||
+                result.mage.manaIdle > ManaRecoveryDelay)
+            {
+                return false;
+            }
+        }
+        return true;
     }
 
     void Module::Restore(Progress value)
@@ -1571,6 +1355,9 @@ namespace Arcana
             }
         }
         progress = std::move(value);
+        auto& player = world.Player().state;
+        player.manaMax = std::min(player.manaMax, WolfManaLimit);
+        player.manaCurrent = std::min(player.manaCurrent, player.manaMax);
         eventPulse = 0;
         world.town = progress.towns[0];
         for (auto& remnant : progress.remnants)
@@ -1585,7 +1372,6 @@ namespace Arcana
         {
             leon->work = progress.dispatched ? progress.dispatchPosition : world.Safe(outpost);
         }
-        fireSeconds = 0;
         pulse = 0;
     }
 } // namespace Arcana

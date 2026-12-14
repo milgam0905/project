@@ -9,6 +9,16 @@
 namespace Arcana
 {
     constexpr float BasicAttackDamage = 60.f;
+    constexpr float PebbleManaCost = 2.f;
+    constexpr float FireballManaCost = 10.f;
+    constexpr float FireballDamage = 90.f;
+    constexpr unsigned PebbleCapacity = 5;
+    constexpr float ManaRecoveryDelay = 5.f;
+    constexpr float ManaRecoveryRate = 2.f;
+    constexpr float ManaRecoveryMaxRate = 10.f;
+    constexpr float BeastManaGain = 5.f;
+    constexpr float BoarManaLimit = 100.f;
+    constexpr float WolfManaLimit = 120.f;
     constexpr int StartingVillage = 4;
     constexpr RenderPoint BurnedHouse{-83.f, -16.f};
     constexpr RenderPoint StartingVillageEntrance{-83.f, -37.f};
@@ -166,6 +176,19 @@ namespace Arcana
         float remaining = 6, tick = 0;
     };
 
+    struct MageResources
+    {
+        unsigned pebbles = PebbleCapacity;
+        float manaIdle = 0;
+    };
+
+    struct StoneSupply
+    {
+        RenderPoint position;
+        bool boulder = false, existingVisual = false;
+        int minimumStep = 0;
+    };
+
     struct Progress
     {
         int step = 0;
@@ -183,6 +206,7 @@ namespace Arcana
         LostHouseProgress lostHouse;
         MiniQuestBoard miniQuests;
         std::map<Actor::Id, Bleeding> bleeding;
+        MageResources mage;
     };
 
     // Content IDs remain database TEXT IDs; SceneGraph alone owns the live Actors.
@@ -200,9 +224,13 @@ namespace Arcana
         Actor::Id SelectedTarget() const;
         RenderPoint moveDirection{.7071068f, .7071068f};
         float attackSeconds = 0;
-        void Rest(float dt);
-        float fireSeconds = 0;
-        RenderPoint firePosition{0, 0};
+        const std::vector<StoneSupply>& StoneSupplies() const;
+        void RegisterStone(RenderPoint position,
+                           bool boulder = true,
+                           bool existingVisual = true,
+                           int minimumStep = 0);
+        int NearbyStone() const;
+        bool ReloadPebbles();
         void Hit(Lena::Person& attacker, Lena::Person& victim, bool direct = true);
         float MovementSpeed(const Lena::Person& person) const;
         float AttackDamage(const Lena::Person& person) const;
@@ -251,10 +279,12 @@ namespace Arcana
         std::map<std::string, std::wstring> objectives;
         std::map<std::string, bp::native::Entity> definitions;
         std::map<std::string, Actor::Id> actorIds;
-        double fireCost = 20;
-        double fireEfficiency = 2.5;
         double pulse = 0;
         std::vector<Actor::Id> projectiles;
+        std::vector<StoneSupply> stoneSupplies;
+        void PrepareStones();
+        void UpdateMana(float dt);
+        bool LaunchProjectile(bool fireball, bool experiment = false);
         void UpdateProjectiles(float dt);
         void ClearProjectiles();
         bool Enemy(const Lena::Person& person) const;
@@ -277,6 +307,7 @@ namespace Arcana
         bool Respawn(Lena::Person& person);
         void ShowRemnant(Remnant& remnant);
         bool AbsorbRemnant();
+        void AbsorbMana(const Lena::Person& source);
         void AssignHomes();
         bool WorkDue(const Lena::Person& person) const;
         bool WantsHome(const Lena::Person& person) const;

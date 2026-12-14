@@ -291,7 +291,7 @@ struct Renderer::Impl
     GLuint villageAtlas = 0;
     bool bakingVillage = false;
     bool huntingPrepared = false;
-    GLint waterTime = -1, fireTime = -1, fireMystical = -1;
+    GLint waterTime = -1, fireTime = -1, fireMystical = -1, fireProjectile = -1;
     GLint blurSource = -1, blurStep = -1, blurExtract = -1;
     GLint compositeScene = -1, compositeBloom = -1, compositeTexel = -1;
 
@@ -313,6 +313,7 @@ struct Renderer::Impl
         waterTime = waterProgram ? glGetUniformLocation(waterProgram, "uTime") : -1;
         fireTime = fireProgram ? glGetUniformLocation(fireProgram, "uTime") : -1;
         fireMystical = fireProgram ? glGetUniformLocation(fireProgram, "uMystical") : -1;
+        fireProjectile = fireProgram ? glGetUniformLocation(fireProgram, "uProjectile") : -1;
         for (int i = 0; i < 192; ++i)
         {
             lakeBoundary.push_back(WorldGeometry::LakeEdge(i * 2 * Pi / 192.f));
@@ -1225,6 +1226,37 @@ void Renderer::DrawAnimal(P p, int species, float phase, float facing)
     }
 }
 
+void Renderer::DrawFireball(P center, P direction)
+{
+    if (!m->fireProgram)
+    {
+        Ellipse(center, 10, 9, C(1, .45f, .08f, .95f), true);
+        return;
+    }
+    RenderQueue::Program(m->fireProgram);
+    glUniform1f(m->fireTime, m->time);
+    glUniform1f(m->fireMystical, 0);
+    glUniform1f(m->fireProjectile, 1);
+    RenderQueue::Blend(GL_SRC_ALPHA, GL_ONE);
+    const P normal{-direction.y, direction.x};
+    auto vertex = [&](float u, float v)
+    {
+        const float along = -31 + u * 50;
+        const float across = (v - .5f) * 32;
+        RenderQueue::TexCoord(u, v);
+        RenderQueue::Vertex(center.x + direction.x * along + normal.x * across,
+                            center.y + direction.y * along + normal.y * across);
+    };
+    RenderQueue::Begin(GL_QUADS);
+    vertex(0, 0);
+    vertex(1, 0);
+    vertex(1, 1);
+    vertex(0, 1);
+    RenderQueue::End();
+    RenderQueue::Program(0);
+    RenderQueue::Blend(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+}
+
 void Renderer::DrawFire(P p, float scale, bool mystical)
 {
     if (m->fireProgram)
@@ -1232,6 +1264,7 @@ void Renderer::DrawFire(P p, float scale, bool mystical)
         RenderQueue::Program(m->fireProgram);
         glUniform1f(m->fireTime, m->time);
         glUniform1f(m->fireMystical, mystical ? 1.f : 0.f);
+        glUniform1f(m->fireProjectile, 0);
         RenderQueue::Blend(GL_SRC_ALPHA, GL_ONE);
         RenderQueue::Begin(GL_QUADS);
         RenderQueue::TexCoord(0, 0);

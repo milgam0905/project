@@ -39,6 +39,7 @@ class Renderer
     void DrawCharacter(RenderPoint foot, int variant, int direction, int frame, bool player);
     void DrawAnimal(RenderPoint foot, int species, float phase, float facing);
     void DrawFire(RenderPoint base, float scale, bool mystical = false);
+    void DrawFireball(RenderPoint center, RenderPoint screenDirection);
     // Present grades only the world. Draw crisp HUD/text after this call.
     void Present();
     void DrawSolidRect(float x, float y, float z, float size, float r, float g, float b, float a);

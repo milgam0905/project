@@ -357,23 +357,42 @@ namespace Arcana
             if (Near(it->position, 2) &&
                 (world.minutes - it->minute) * 60 <= content.mana.windowSeconds)
             {
-                auto& player = world.Player().state;
-                double gain = bp::native::manaGain(
-                    it->mana, player.manaMax, progress.boarKills, content.mana);
-                player.manaMax += static_cast<float>(gain);
-                ++progress.boarKills;
+                const auto* source = world.Find(it->slot);
+                if (!source)
+                {
+                    continue;
+                }
+                AbsorbMana(*source);
                 if (auto* actor = world.scene.Find(it->visual))
                 {
                     world.scene.Destroy(*actor);
                 }
                 remnants.erase(it);
-                world.Log(L"남겨진 잔류 마력 흡수: 최대 마력 +" + std::to_wstring(gain),
-                          Lena::MessageKind::Item);
-                Profiler::Count("arcana.mana_absorptions");
                 return true;
             }
         }
         return false;
+    }
+
+    void Module::AbsorbMana(const Lena::Person& source)
+    {
+        Profiler::Scope scope("arcana.mana_absorb");
+        auto& player = world.Player().state;
+        const float limit = source.species == Lena::Species::Boar   ? BoarManaLimit
+                            : source.species == Lena::Species::Wolf ? WolfManaLimit
+                                                                    : 0.f;
+        const float gain = std::min(BeastManaGain, std::max(0.f, limit - player.manaMax));
+        // A lower-tier source never reduces capacity already gained from wolves.
+        player.manaMax += gain;
+        ++progress.boarKills;
+        Profiler::Count("arcana.mana_absorptions");
+        Profiler::Count("arcana.mana_capacity_gained", static_cast<std::uint64_t>(gain));
+        if (gain == 0)
+        {
+            Profiler::Count("arcana.mana_absorptions_at_limit");
+        }
+        Profiler::Gauge("arcana.player_mana_max", player.manaMax);
+        Profiler::Gauge("arcana.last_mana_capacity_gain", gain);
     }
 
     void Module::UpdateEconomy(double seconds)

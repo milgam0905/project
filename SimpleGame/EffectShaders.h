@@ -6,6 +6,7 @@ namespace EffectShaders
     const char* const Fire = R"GLSL(#version 120
 uniform float uTime;
 uniform float uMystical;
+uniform float uProjectile;
 varying vec2 uv;
 
 float noise(vec2 p)
@@ -15,6 +16,21 @@ float noise(vec2 p)
 
 void main()
 {
+    if (uProjectile > 0.5)
+    {
+        vec2 offset = (uv - vec2(0.62, 0.5)) * vec2(3.2, 3.2);
+        float turbulence = noise(uv * 7.0 - vec2(uTime * 4.0, 0.0));
+        float radius = length(offset);
+        float body = 1.0 - smoothstep(0.55, 1.08, radius + turbulence * 0.10);
+        float sway = sin(uv.x * 18.0 - uTime * 13.0) * 0.035;
+        float tail = (1.0 - smoothstep(0.02, 0.23, abs(uv.y - 0.5 + sway)));
+        tail *= smoothstep(0.0, 0.52, uv.x) * (1.0 - smoothstep(0.50, 0.65, uv.x));
+        float glow = exp(-radius * 2.4) * 0.3;
+        vec3 color = mix(vec3(1.0, 0.15, 0.015), vec3(1.0, 0.86, 0.32), body * 0.8);
+        color += vec3(0.25, 0.22, 0.13) * (1.0 - smoothstep(0.0, 0.5, radius));
+        gl_FragColor = vec4(color, clamp(body + tail * 0.7 + glow, 0.0, 1.0));
+        return;
+    }
     float height = 1.0 - uv.y;
     float sway = sin(height * 9.0 - uTime * 5.0) * height * 0.10;
     float width = mix(0.21, 0.01, height);

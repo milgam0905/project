@@ -20,12 +20,12 @@ namespace
 
     const wchar_t* const ControlGuide[] = {
         L"W A S D    이동",
-        L"Space / 좌클릭    파란 마법 구체 발사",
+        L"Space / 좌클릭    바람으로 조약돌 투척 (마나 2 / 탄약 5발)",
         L"NPC 우클릭    공격 대상 지정 / 빈 땅 우클릭    지정 해제",
-        L"E    대화 · 조사 · 유품 획득 · 잔류 마력 흡수",
-        L"F    화염 마법 / Q    대장간에서 휴식 / V    보유 식량 먹기",
-        L"J    퀘스트 창 (Q/E 페이지 전환) / H    일시정지 · 조작 안내",
-        L"K    저장 / L    불러오기 / R    새 게임"};
+        L"E    대화 · 조사 · 흡수 / 바위·조약돌 옆에서 5발 보충",
+        L"F    파이어볼 (화염 습득 후 / 마나 10) / V    식량 먹기",
+        L"비전투·마나 미사용 5초 뒤 자동 회복 (차오를수록 가속) / J    퀘스트 (Q/E 페이지)",
+        L"H    일시정지 / K    저장 / L    불러오기 / R    새 게임"};
 
     const wchar_t* const OpeningStory[] = {
         L"북부 숲, 마을에서 조금 떨어진 재가 된 집.",
@@ -278,6 +278,7 @@ struct LenaGame::Impl
             BuildBurnedHouse();
             PlaceResources();
             BuildRecordSites();
+            BuildStoneSupplies();
             Landmark(world.canal, L"북부 숲 / 재가 된 집 [E]", true);
             Landmark(world.arcana->forge, L"북부 숲 마을 / 브란의 대장간 [E·F]", true);
             Landmark(world.arcana->outpost, L"기사단 초소 / 은빛 문장 [E]", false);
@@ -288,16 +289,6 @@ struct LenaGame::Impl
                 Landmark({center.x + 1, center.y - 2}, L"우물 / E 음수", false);
             }
             Landmark({0, 6}, L"벨하임 영주의 성", false);
-            auto& effect = world.scene.Spawn(world.scene.Root(), "ArcanaFireSpell");
-            effect.layer = ActorLayer::Effect;
-            effect.cull = false;
-            effect.onDraw = [this](const Actor&, const SceneView& view)
-            {
-                if (world.arcana->fireSeconds > 0)
-                {
-                    renderer.DrawFire(view.Screen(world.arcana->firePosition), 1.2f, false);
-                }
-            };
         }
         else
         {
@@ -361,6 +352,10 @@ struct LenaGame::Impl
     {
         auto& actor = world.scene.Spawn(world.scene.Root(), "ArcanaResourceProp");
         actor.SetPosition(position);
+        if (world.arcana && model.find("rock_") == 0)
+        {
+            world.arcana->RegisterStone(position);
+        }
         actor.onDraw = [this, model, scale](const Actor& object, const SceneView& view)
         {
             resources.Draw(model, view.Screen(object), scale);
@@ -504,6 +499,10 @@ struct LenaGame::Impl
             auto& actor = world.scene.Spawn(world.scene.Root(), "ArcanaCharredTimber");
             actor.SetPosition({origin.x + offset.x, origin.y + offset.y});
             const std::string sprite = model;
+            if (sprite.find("rock_") == 0)
+            {
+                world.arcana->RegisterStone(actor.Position());
+            }
             actor.onDraw = [this, sprite, scale](const Actor& object, const SceneView& view)
             {
                 resources.Draw(sprite, view.Screen(object), scale, 1.f, true);
@@ -584,12 +583,46 @@ struct LenaGame::Impl
         }
     }
 
+    void BuildStoneSupplies()
+    {
+        const auto& supplies = world.arcana->StoneSupplies();
+        for (size_t i = 0; i < supplies.size(); ++i)
+        {
+            if (supplies[i].existingVisual)
+            {
+                continue;
+            }
+            auto& actor = world.scene.Spawn(world.scene.Root(), "ArcanaStoneSupply");
+            actor.SetPosition(supplies[i].position);
+            const bool boulder = supplies[i].boulder;
+            actor.onDraw = [this, boulder](const Actor& object, const SceneView& view)
+            {
+                const auto center = view.Screen(object);
+                if (boulder)
+                {
+                    resources.Draw("rock_02", center, 25.f);
+                }
+                const RenderPoint offsets[] = {{-12, 6}, {-5, 13}, {7, 9}, {15, 3}};
+                for (int pebble = 0; pebble < 4; ++pebble)
+                {
+                    resources.Draw(pebble % 2 ? "rock_03" : "rock_01",
+                                   {center.x + offsets[pebble].x, center.y + offsets[pebble].y},
+                                   6.5f + (pebble * 3) % 5);
+                }
+            };
+        }
+    }
+
     void BuildRecordSites()
     {
         for (size_t index = 0; index < Arcana::RecordSites().size(); ++index)
         {
             auto& actor = world.scene.Spawn(world.scene.Root(), "ArcanaRecordSite");
             actor.SetPosition(world.arcana->RecordPosition(index));
+            if (std::string(Arcana::RecordSites()[index].model).find("rock_") == 0)
+            {
+                world.arcana->RegisterStone(actor.Position(), true, true, 7);
+            }
             actor.onDraw = [this, index](const Actor& object, const SceneView& view)
             {
                 if (world.arcana->State().step < 7)
@@ -1358,6 +1391,20 @@ struct LenaGame::Impl
             text.Draw(354, 28, L"출혈", C(1, .25f, .25f), .64f);
         }
         StatusBar(32, 66, 292, 24, state.manaCurrent, state.manaMax, L"MP", C(.08f, .45f, .85f));
+        const auto pebbles = world.arcana->State().mage.pebbles;
+        text.Draw(354,
+                  66,
+                  L"조약돌 " + std::to_wstring(pebbles) + L" / 5",
+                  pebbles ? ink : C(1, .55f, .3f),
+                  .65f);
+        const int nearbyStone =
+            pebbles < Arcana::PebbleCapacity && !Paused() ? world.arcana->NearbyStone() : -1;
+        if (nearbyStone >= 0 && pebbles < Arcana::PebbleCapacity && !Paused())
+        {
+            const SceneView view{renderer, camera, time};
+            const auto point = view.Screen(world.arcana->StoneSupplies()[nearbyStone].position);
+            text.Draw(point.x - 65, point.y - 34, L"[E] 조약돌 5발 보충", gold, .62f);
+        }
         DrawMinimap();
         DrawNotifications();
         if (!Paused())
@@ -1414,10 +1461,6 @@ struct LenaGame::Impl
         if (keys[' '])
         {
             world.PlayerAttack();
-        }
-        if (keys['q'] && world.arcana && length == 0)
-        {
-            world.arcana->Rest(dt);
         }
         world.scene.Update(dt);
         Point target = WorldGeometry::Project(player.Position());
@@ -1624,7 +1667,7 @@ void LenaGame::KeyDown(unsigned char key)
             state.food -= 1;
             state.hunger = std::max(0.f, state.hunger - 45);
             m->world.town.consumption += 1;
-            m->world.Log(L"보유 식량 1배급을 먹었습니다.");
+            m->world.Log(L"보유 식량 1배급을 먹었습니다.", Lena::MessageKind::Routine);
         }
         else
         {

@@ -194,6 +194,7 @@
     <ClCompile Include="ArcanaLostHouse.cpp"><Filter>소스 파일</Filter></ClCompile>
     <ClCompile Include="ArcanaMiniQuests.cpp"><Filter>소스 파일</Filter></ClCompile>
     <ClCompile Include="ArcanaFauna.cpp"><Filter>소스 파일</Filter></ClCompile>
+    <ClCompile Include="ArcanaCombat.cpp"><Filter>소스 파일</Filter></ClCompile>
     <ClCompile Include="ArcanaNative.cpp"><Filter>소스 파일</Filter></ClCompile>
     <ClCompile Include="LenaWorldChecks.cpp"><Filter>소스 파일</Filter></ClCompile>
     <ClCompile Include="Actor.cpp">
